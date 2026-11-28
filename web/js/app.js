@@ -1333,6 +1333,21 @@ class App {
     return `${y}-${m}-${d}`;
   }
 
+  drillDownReportBucket(bucket) {
+    if (!bucket || !bucket.date) return;
+    if (this.reportPeriod === 'all') {
+      this.reportPeriod = 'year';
+      this.reportSelectedDate = new Date(bucket.date.getFullYear(), 0, 1);
+    } else if (this.reportPeriod === 'year') {
+      this.reportPeriod = 'month';
+      this.reportSelectedDate = new Date(bucket.date.getFullYear(), bucket.date.getMonth(), 1);
+    } else if (this.reportPeriod === 'month' || this.reportPeriod === 'week') {
+      this.reportPeriod = 'day';
+      this.reportSelectedDate = new Date(bucket.date.getFullYear(), bucket.date.getMonth(), bucket.date.getDate());
+    }
+    this.renderAnalytics();
+  }
+
   renderAnalytics() {
     const curr = this.selectedCountry.currencyCode;
     const locale = this.lang === 'fr' ? 'fr-FR' : 'en-US';
@@ -1444,10 +1459,39 @@ class App {
       elNet.className = `tnum ${net >= 0 ? 'net-surplus-positive' : 'net-surplus-negative'}`;
     }
 
-    // Build chronological buckets: monthly for 'year'/'all', daily for 'week'/'month'
+    // Build chronological buckets: yearly for 'all', monthly for 'year', daily for 'week'/'month'
     const dayBuckets = [];
     const bucketMap = new Map();
-    if (this.reportPeriod === 'year' || this.reportPeriod === 'all') {
+    if (this.reportPeriod === 'all') {
+      const startYear = start.getFullYear();
+      const endYear = end.getFullYear();
+      for (let yr = startYear; yr <= endYear; yr++) {
+        const key = String(yr);
+        const bucket = {
+          key,
+          date: new Date(yr, 0, 1),
+          label: key,
+          fullLabel: key,
+          collected: 0,
+          fees: 0,
+          count: 0,
+          txs: []
+        };
+        dayBuckets.push(bucket);
+        bucketMap.set(key, bucket);
+      }
+      periodTxs.forEach(t => {
+        const tDate = new Date(Number(t.dateEpochMillis) || 0);
+        const key = String(tDate.getFullYear());
+        const bucket = bucketMap.get(key);
+        if (bucket) {
+          bucket.collected += Math.abs(Number(t.amount) || 0);
+          bucket.fees += Math.abs(Number(t.fee) || 0);
+          bucket.count += 1;
+          bucket.txs.push(t);
+        }
+      });
+    } else if (this.reportPeriod === 'year') {
       const mCursor = new Date(start.getFullYear(), start.getMonth(), 1);
       const mEnd = new Date(end.getFullYear(), end.getMonth(), 1);
       while (mCursor <= mEnd) {
@@ -1550,11 +1594,13 @@ class App {
           col.className = 'chart-bar-col';
           col.style.minWidth = this.reportPeriod === 'month' ? '18px' : '40px';
           col.style.height = '100%';
+          col.style.cursor = 'pointer';
           col.innerHTML = `
             ${this.reportPeriod !== 'month' && shortAmt ? `<span style="font-size:10px;color:var(--muted);white-space:nowrap;">${shortAmt}</span>` : ''}
             <div class="chart-bar-fill" style="height:${barPx}px;background:${b.collected > 0 ? (isToday ? 'var(--butter)' : 'var(--pine)') : 'var(--line-2)'};" title="${b.fullLabel}: ${b.collected.toLocaleString()} ${curr} (${b.count} tx)"></div>
             <span class="chart-bar-lbl">${b.label}</span>
           `;
+          col.addEventListener('click', () => this.drillDownReportBucket(b));
           chartTimeline.appendChild(col);
         });
       }
@@ -1573,12 +1619,14 @@ class App {
             const fee = Math.abs(Number(t.fee) || 0);
             const timeStr = new Date(Number(t.dateEpochMillis) || 0).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
             const tr = document.createElement('tr');
+            tr.style.cursor = 'pointer';
             tr.innerHTML = `
               <td style="white-space:nowrap;">${timeStr} — <strong>${t.merchant || 'Unknown'}</strong></td>
               <td><span class="badge badge--plain">${t.category || 'General'}</span></td>
               <td class="tnum" style="font-weight:700;">${val.toLocaleString()} ${curr}</td>
               <td class="tnum" style="color:var(--muted);">${fee.toLocaleString()} ${curr}</td>
             `;
+            tr.addEventListener('click', () => this.openEditTxModal(t));
             breakdownBody.appendChild(tr);
           });
         }
@@ -1586,12 +1634,15 @@ class App {
         dayBuckets.forEach(b => {
           const tr = document.createElement('tr');
           tr.style.opacity = b.count > 0 ? '1' : '0.55';
+          tr.style.cursor = 'pointer';
+          tr.title = this.lang === 'fr' ? 'Cliquer pour voir les détails' : 'Click to view details';
           tr.innerHTML = `
             <td style="white-space:nowrap;font-weight:${b.count > 0 ? '700' : '500'};">${b.fullLabel}</td>
             <td>${b.count}</td>
             <td class="tnum" style="font-weight:700;color:${b.collected > 0 ? 'var(--pine)' : 'var(--muted)'};">${b.collected.toLocaleString()} ${curr}</td>
             <td class="tnum" style="color:var(--muted);">${b.fees.toLocaleString()} ${curr}</td>
           `;
+          tr.addEventListener('click', () => this.drillDownReportBucket(b));
           breakdownBody.appendChild(tr);
         });
       }

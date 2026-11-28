@@ -166,9 +166,25 @@ fun ReportsPageScreen(
             .sortedBy { it.dateEpochMillis }
     }
 
-    // Chronological buckets: monthly for Year/All, daily for Week/Month
+    // Chronological buckets: yearly for All, monthly for Year, daily for Week/Month
+    // Stores (label, totalCollected, count, bucketStartMillis)
     val dailyBuckets = remember(confirmedTx, periodStartMillis, periodEndMillis, selectedTimeframe) {
-        if (selectedTimeframe == "Year" || selectedTimeframe == "All") {
+        if (selectedTimeframe == "All") {
+            val calStart = Calendar.getInstance().apply { timeInMillis = periodStartMillis }
+            val calEnd = Calendar.getInstance().apply { timeInMillis = periodEndMillis }
+            val startYr = calStart.get(Calendar.YEAR)
+            val endYr = calEnd.get(Calendar.YEAR)
+            val map = linkedMapOf<Int, MutableList<TransactionEntity>>()
+            for (yr in startYr..endYr) map[yr] = mutableListOf()
+            confirmedTx.forEach { tx ->
+                val y = Calendar.getInstance().apply { timeInMillis = tx.dateEpochMillis }.get(Calendar.YEAR)
+                map.getOrPut(y) { mutableListOf() }.add(tx)
+            }
+            map.entries.map { (yr, list) ->
+                val yrMs = Calendar.getInstance().apply { set(yr, 0, 1, 12, 0, 0) }.timeInMillis
+                listOf(yr.toString(), list.sumOf { kotlin.math.abs(it.amount) }, list.size, yrMs)
+            }
+        } else if (selectedTimeframe == "Year") {
             val mKeyFmt = SimpleDateFormat("yyyy-MM", Locale.US)
             val mLabelFmt = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
             val map = linkedMapOf<String, MutableList<TransactionEntity>>()
@@ -187,7 +203,7 @@ fun ReportsPageScreen(
             }
             map.entries.map { (key, list) ->
                 val d = mKeyFmt.parse(key) ?: Date(periodStartMillis)
-                Triple(mLabelFmt.format(d), list.sumOf { kotlin.math.abs(it.amount) }, list.size)
+                listOf(mLabelFmt.format(d), list.sumOf { kotlin.math.abs(it.amount) }, list.size, d.time)
             }
         } else {
             val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -207,7 +223,7 @@ fun ReportsPageScreen(
             }
             map.entries.map { (key, list) ->
                 val d = dayKeyFmt.parse(key) ?: Date(periodStartMillis)
-                Triple(dayLabelFmt.format(d), list.sumOf { kotlin.math.abs(it.amount) }, list.size)
+                listOf(dayLabelFmt.format(d), list.sumOf { kotlin.math.abs(it.amount) }, list.size, d.time)
             }
         }
     }
@@ -639,9 +655,23 @@ fun ReportsPageScreen(
                             }
                         }
                     } else {
-                        dailyBuckets.forEach { (dayLbl, dayTotal, dayCount) ->
+                        dailyBuckets.forEach { row ->
+                            val dayLbl = row[0] as String
+                            val dayTotal = row[1] as Double
+                            val dayCount = row[2] as Int
+                            val bucketMs = row[3] as Long
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        anchorMillis = bucketMs
+                                        selectedTimeframe = when (selectedTimeframe) {
+                                            "All" -> "Year"
+                                            "Year" -> "Month"
+                                            else -> "Day"
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
