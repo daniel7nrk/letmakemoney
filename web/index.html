@@ -565,14 +565,34 @@
         <!-- VIEW 5: ANALYTICS & REPORTS                -->
         <!-- ========================================== -->
         <section class="view" data-view="analytics" hidden>
-          <header class="head" style="margin-bottom: 16px;">
+          <header class="head" style="margin-bottom: 16px; flex-wrap: wrap; gap: 14px;">
             <div class="head__lead">
               <h1 class="head__title" data-i18n="titleAnalytics">Financial Analytics & Reports</h1>
-              <p class="card__sub" data-i18n="subAnalytics">Historical trends, spending velocity, and category distribution.</p>
+              <p class="card__sub" data-i18n="subAnalytics">Total price collected, daily sorting, and Day / Week / Month breakdowns.</p>
+            </div>
+            <!-- Day / Week / Month Period Selector -->
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+              <div class="filter-pills-group" id="report-period-pills">
+                <button type="button" class="filter-pill" data-period="day" id="pill-report-day" data-i18n="periodDay">Day</button>
+                <button type="button" class="filter-pill" data-period="week" id="pill-report-week" data-i18n="periodWeek">Week</button>
+                <button type="button" class="filter-pill is-active" data-period="month" id="pill-report-month" data-i18n="periodMonth">Month</button>
+              </div>
+              <div style="display: inline-flex; align-items: center; gap: 6px; background: var(--well); padding: 4px 8px; border-radius: var(--r-ctl);">
+                <button type="button" class="btn btn--ghost btn--sm" id="btn-report-prev" style="padding: 4px 10px; height: 28px;" title="Previous">‹</button>
+                <input type="date" id="report-day-picker" class="ctl" style="display: none; height: 28px; padding: 2px 8px; font-size: 12.5px; border-radius: 999px;" />
+                <span id="report-period-label" style="font-size: 12.5px; font-weight: 700; min-width: 150px; text-align: center;"></span>
+                <button type="button" class="btn btn--ghost btn--sm" id="btn-report-next" style="padding: 4px 10px; height: 28px;" title="Next">›</button>
+                <button type="button" class="btn btn--ghost btn--sm" id="btn-report-current" style="padding: 4px 10px; height: 28px; font-size: 11.5px;" data-i18n="btnCurrent">Current</button>
+              </div>
             </div>
           </header>
 
-          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 20px;">
+          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 20px;">
+            <div class="card">
+              <span class="card__sub" data-i18n="lblTotalCollected">Total Price Collected</span>
+              <div style="font-size: 26px; font-weight: 700; color: var(--pine); margin-top: 6px;" class="tnum" id="report-total-collected">0 RWF</div>
+              <small style="color: var(--muted); font-size: 11.5px; margin-top: 4px; display: block;" id="report-tx-count">0 transactions</small>
+            </div>
             <div class="card">
               <span class="card__sub" data-i18n="lblIncomeCaptured">Income Captured</span>
               <div style="font-size: 26px; font-weight: 700; color: var(--good); margin-top: 6px;" class="tnum" id="report-total-income">0 RWF</div>
@@ -580,6 +600,10 @@
             <div class="card">
               <span class="card__sub" data-i18n="lblExpensesLogged">Expenses Logged</span>
               <div style="font-size: 26px; font-weight: 700; color: var(--bad); margin-top: 6px;" class="tnum" id="report-total-expense">0 RWF</div>
+            </div>
+            <div class="card">
+              <span class="card__sub" data-i18n="lblFeesCollected">Total Fees</span>
+              <div style="font-size: 26px; font-weight: 700; margin-top: 6px;" class="tnum" id="report-total-fees">0 RWF</div>
             </div>
             <div class="card">
               <span class="card__sub" data-i18n="lblNetSavingsSurplus">Net Savings / Surplus</span>
@@ -590,8 +614,8 @@
           <!-- Charts -->
           <div class="grid" style="grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); gap: 16px; margin-bottom: 20px;">
             <div class="card">
-              <h3 class="card__title" data-i18n="lblSpendingVelocity">Historical Spending Velocity</h3>
-              <div id="report-chart-timeline" class="chart-canvas"></div>
+              <h3 class="card__title" id="lbl-report-chart-title" data-i18n="lblSpendingVelocity">Daily Collected Price Trend</h3>
+              <div id="report-chart-timeline" class="chart-canvas" style="overflow-x: auto;"></div>
             </div>
             <div class="card">
               <h3 class="card__title" data-i18n="lblCategoryDistribution">Spending Distribution by Category</h3>
@@ -599,14 +623,42 @@
             </div>
           </div>
 
-          <!-- Export Financial Data Card -->
+          <!-- Daily / Period Breakdown Table -->
+          <div class="card" style="margin-bottom: 20px;">
+            <div class="card__head" style="margin-bottom: 10px;">
+              <div>
+                <h3 class="card__title" id="report-breakdown-title" data-i18n="titleDailyBreakdown">Daily Price Collected Breakdown</h3>
+                <p class="card__sub" id="report-breakdown-sub" data-i18n="subDailyBreakdown">Sorted chronologically by day.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th data-i18n="thDate">Date</th>
+                    <th data-i18n="thTransactionsCount">Transactions</th>
+                    <th data-i18n="thCollectedPrice">Price Collected</th>
+                    <th data-i18n="thFee">Fees</th>
+                  </tr>
+                </thead>
+                <tbody id="report-daily-breakdown-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Export / Import Financial Data Card -->
           <div class="card">
             <div class="card__head" style="flex-wrap: wrap; gap: 14px; align-items: center;">
               <div>
-                <h3 class="card__title" id="lbl-report-export-title" data-i18n="titleExportFinancial">Export Financial Data</h3>
-                <p class="card__sub" id="lbl-report-export-sub" data-i18n="subExportFinancial">Download your transaction history as CSV or get a full JSON backup.</p>
+                <h3 class="card__title" id="lbl-report-export-title" data-i18n="titleExportFinancial">Export & Import Financial Data</h3>
+                <p class="card__sub" id="lbl-report-export-sub" data-i18n="subExportFinancial">Download your transaction history as CSV/JSON or upload an exported file to update immediately.</p>
               </div>
               <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <label class="btn btn--ink btn--sm" style="cursor: pointer;">
+                  <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  <span data-i18n="btnImportCsvJson">Import CSV / JSON</span>
+                  <input type="file" id="file-report-import" accept=".csv,.json" style="display: none;" />
+                </label>
                 <button type="button" class="btn btn--ghost btn--sm" id="btn-report-export-csv">
                   <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   <span data-i18n="btnExportCsv">Export CSV</span>
@@ -825,8 +877,8 @@
                     <div style="display: flex; gap: 8px;">
                       <button type="button" class="btn btn--ghost btn--sm" id="btn-download-json-backup" data-i18n="btnDownloadJson">Download JSON</button>
                       <label class="btn btn--ghost btn--sm" style="cursor: pointer;">
-                        <span data-i18n="btnImportJson">Import JSON</span>
-                        <input type="file" id="file-import-backup" accept=".json" style="display: none;" />
+                        <span data-i18n="btnImportCsvJson">Import CSV / JSON</span>
+                        <input type="file" id="file-import-backup" accept=".csv,.json" style="display: none;" />
                       </label>
                     </div>
                   </div>

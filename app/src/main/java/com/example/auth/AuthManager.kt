@@ -53,8 +53,13 @@ class AuthManager(private val context: Context) {
             return@withContext Result.failure(Exception("Incorrect password. Please try again."))
         }
 
-        // Update active profile in Room
+        // Update active profile in Room; clear previous user's local data if switching accounts
         val currentProfile = userProfileDao.getUserProfileDirect() ?: UserProfileEntity(id = 1)
+        if (currentProfile.email.isNotBlank() && !currentProfile.email.equals(existingUser.email, ignoreCase = true)) {
+            db.transactionDao().deleteAllTransactions()
+            db.notificationDao().deleteAllNotifications()
+            db.scamAlertDao().deleteAllScamAlerts()
+        }
         val updatedProfile = currentProfile.copy(
             name = existingUser.fullName,
             email = existingUser.email,
@@ -99,16 +104,22 @@ class AuthManager(private val context: Context) {
         )
         val insertedId = userDao.insertUser(newUser)
 
-        // Clear transactions and seed default categories for clean new-account state
+        // Clear all local user data and seed default categories for clean new-account state
         db.transactionDao().deleteAllTransactions()
+        db.notificationDao().deleteAllNotifications()
+        db.scamAlertDao().deleteAllScamAlerts()
         AppDatabase.seedDefaultCategoriesIfEmpty(db)
 
-        // Update active profile in Room (reset PIN for new user)
+        // Update active profile in Room (reset PIN for new user, preserve country & language)
+        val existingProfile = userProfileDao.getUserProfileDirect()
         val updatedProfile = UserProfileEntity(
             id = 1,
             name = displayName,
             email = trimmedEmail,
             photoUri = null,
+            countryCode = existingProfile?.countryCode ?: "RWANDA",
+            currencyCode = existingProfile?.currencyCode ?: "RWF",
+            languageCode = existingProfile?.languageCode ?: "en",
             pinHash = null,
             lockMode = "PIN",
             hasCompletedOnboarding = true
@@ -141,6 +152,8 @@ class AuthManager(private val context: Context) {
             )
             val newId = userDao.insertUser(newUser)
             db.transactionDao().deleteAllTransactions()
+            db.notificationDao().deleteAllNotifications()
+            db.scamAlertDao().deleteAllScamAlerts()
             AppDatabase.seedDefaultCategoriesIfEmpty(db)
             newId
         } else {
@@ -149,12 +162,20 @@ class AuthManager(private val context: Context) {
 
         // Update active profile in Room
         val currentProfile = userProfileDao.getUserProfileDirect() ?: UserProfileEntity(id = 1)
+        if (!isNewAccount && currentProfile.email.isNotBlank() && !currentProfile.email.equals(trimmedEmail, ignoreCase = true)) {
+            db.transactionDao().deleteAllTransactions()
+            db.notificationDao().deleteAllNotifications()
+            db.scamAlertDao().deleteAllScamAlerts()
+        }
         val updatedProfile = if (isNewAccount) {
             UserProfileEntity(
                 id = 1,
                 name = name,
                 email = trimmedEmail,
                 photoUri = null,
+                countryCode = currentProfile.countryCode,
+                currencyCode = currentProfile.currencyCode,
+                languageCode = currentProfile.languageCode,
                 pinHash = null,
                 lockMode = "PIN",
                 hasCompletedOnboarding = true
@@ -197,7 +218,19 @@ class AuthManager(private val context: Context) {
 
     fun signOut() {
         CoroutineScope(Dispatchers.IO).launch {
-            // Optionally retain profile preferences, or clear current session state
+            val currentProfile = userProfileDao.getUserProfileDirect()
+            if (currentProfile != null) {
+                userProfileDao.insertOrUpdateProfile(
+                    currentProfile.copy(
+                        email = "",
+                        name = "",
+                        photoUri = null,
+                        pinHash = null,
+                        hasCompletedSupabaseLogin = false,
+                        supabaseUserId = null
+                    )
+                )
+            }
         }
         _currentUser.value = null
     }

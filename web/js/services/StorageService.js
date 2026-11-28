@@ -301,14 +301,143 @@ class StorageService {
     }, 250);
   }
 
-  async importBackup(jsonString) {
+  parseCsvLine(line) {
+    const result = [];
+    let current = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === ',' && !inQuotes) {
+        result.push(current);
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+    result.push(current);
+    return result;
+  }
+
+  parseDateToEpoch(dateStr) {
+    if (!dateStr) return Date.now();
+    const trimmed = String(dateStr).trim();
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    // Handle "YYYY-MM-DD HH:mm:ss" by converting space to T for reliable parsing
+    const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)
+      ? trimmed.replace(' ', 'T')
+      : trimmed;
+    const ms = Date.parse(normalized);
+    return Number.isNaN(ms) ? Date.now() : ms;
+  }
+
+  normalizeImportedTx(raw) {
+    const rawId = raw.id ?? raw.ID;
+    const id = rawId !== undefined && rawId !== null && String(rawId).trim() !== ''
+      ? (/^\d+$/.test(String(rawId).trim()) ? Number(String(rawId).trim()) : String(rawId).trim())
+      : ('tx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
+
+    const dateEpochMillis = raw.dateEpochMillis
+      ? Number(raw.dateEpochMillis)
+      : this.parseDateToEpoch(raw.date || raw.Date);
+
+    return {
+      id,
+      dateEpochMillis,
+      updatedAtEpochMillis: Date.now(),
+      merchant: String(raw.merchant ?? raw.Merchant ?? 'Unknown').trim(),
+      description: String(raw.description ?? raw.Description ?? raw.merchant ?? raw.Merchant ?? '').trim(),
+      category: String(raw.category ?? raw.Category ?? 'Uncategorized').trim(),
+      source: String(raw.source ?? raw.Source ?? 'MANUAL').trim().toUpperCase(),
+      status: String(raw.status ?? raw.Status ?? 'CONFIRMED').trim().toUpperCase(),
+      amount: Number(raw.amount ?? raw.Amount ?? 0) || 0,
+      currency: String(raw.currency ?? raw.Currency ?? 'RWF').trim(),
+      fee: Number(raw.fee ?? raw.Fee ?? 0) || 0,
+      feeCategory: String(raw.feeCategory ?? raw.FeeCategory ?? raw.fee_category ?? 'Transaction Fee').trim(),
+      notes: String(raw.notes ?? raw.Notes ?? ''),
+      paymentMethod: String(raw.paymentMethod ?? raw.payment_method ?? 'Mobile Money'),
+      isSynced: false
+    };
+  }
+
+  async importCsv(csvText) {
     try {
-      const data = JSON.parse(jsonString);
+      const cleanText = String(csvText || '').replace(/^\uFEFF/, '');
+      const lines = cleanText.split(/\r?\n/).filter(l => l.trim().length > 0);
+      if (lines.length < 2) return { success: false, count: 0 };
+
+      const headers = this.parseCsvLine(lines[0]).map(h => h.trim().toLowerCase());
+      let importedCount = 0;
+
+      for (let i = 1; i < lines.length; i++) {
+        const cols = this.parseCsvLine(lines[i]);
+        if (cols.length === 0 || cols.every(c => c.trim() === '')) continue;
+
+        const rowObj = {};
+        headers.forEach((h, idx) => {
+          rowObj[h] = cols[idx] !== undefined ? cols[idx].trim() : '';
+        });
+
+        const tx = this.normalizeImportedTx({
+          id: rowObj.id,
+          date: rowObj.date,
+          merchant: rowObj.merchant || rowObj['merchant / description'] || rowObj.description,
+          description: rowObj.description || rowObj.merchant,
+          category: rowObj.category,
+          source: rowObj.source,
+          status: rowObj.status,
+          amount: rowObj.amount,
+          currency: rowObj.currency,
+          fee: rowObj.fee,
+          feeCategory: rowObj.feecategory || rowObj.fee_category
+        });
+
+        await this.put('transactions', tx);
+        importedCount++;
+      }
+
+      return { success: importedCount > 0, count: importedCount };
+    } catch (err) {
+      console.error('Import CSV error:', err);
+      return { success: false, count: 0 };
+    }
+  }
+
+  async importBackup(fileContent) {
+    try {
+      const trimmed = String(fileContent || '').replace(/^\uFEFF/, '').trim();
+      if (!trimmed) return false;
+
+      // Auto-detect CSV vs JSON
+      if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+        const res = await this.importCsv(trimmed);
+        return res.success;
+      }
+
+      const data = JSON.parse(trimmed);
+
+      // Android JSON export is a top-level array of transactions
+      if (Array.isArray(data)) {
+        for (const item of data) {
+          const tx = this.normalizeImportedTx(item);
+          await this.put('transactions', tx);
+        }
+        return true;
+      }
+
       if (data.categories) {
         for (const c of data.categories) await this.put('categories', c);
       }
       if (data.transactions) {
-        for (const t of data.transactions) await this.put('transactions', t);
+        for (const t of data.transactions) {
+          await this.put('transactions', this.normalizeImportedTx(t));
+        }
       }
       if (data.scamAlerts) {
         for (const s of data.scamAlerts) await this.put('scam_alerts', s);

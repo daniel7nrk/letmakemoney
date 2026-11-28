@@ -223,13 +223,24 @@ object SupabaseSyncManager {
 
     private suspend fun fetchRemoteTransactions(db: AppDatabase, token: String, userId: String) = withContext(Dispatchers.IO) {
         val request = Request.Builder()
-            .url("$SUPABASE_URL/rest/v1/transactions?select=*&order=date_epoch_millis.desc")
+            .url("$SUPABASE_URL/rest/v1/transactions?user_id=eq.$userId&select=*&order=date_epoch_millis.desc")
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .header("apikey", SUPABASE_KEY)
             .header("Authorization", "Bearer $token")
             .get()
             .build()
+
+        val legacyMerchants = setOf(
+            "simba supermarket",
+            "mtn mobile airtime",
+            "canal+ subscription",
+            "kigali fuel station",
+            "employer ltd",
+            "shell fuel station",
+            "unknown merchant",
+            "fresh farm groceries"
+        )
 
         try {
             client.newCall(request).execute().use { response ->
@@ -239,12 +250,21 @@ object SupabaseSyncManager {
                     val remoteList = mutableListOf<TransactionEntity>()
                     for (i in 0 until jsonArray.length()) {
                         val obj = jsonArray.getJSONObject(i)
+                        val rawId = obj.opt("id")?.toString()?.trim() ?: ""
+                        val merchant = obj.optString("merchant", "")
+                        if (rawId.startsWith("tx_seed_") || legacyMerchants.contains(merchant.lowercase())) {
+                            continue
+                        }
+                        val parsedId = rawId.toLongOrNull()
+                            ?: rawId.removePrefix("tx_").toLongOrNull()
+                            ?: kotlin.math.abs(rawId.hashCode().toLong()).coerceAtLeast(1L)
+
                         remoteList.add(
                             TransactionEntity(
-                                id = obj.getLong("id"),
+                                id = parsedId,
                                 amount = obj.optDouble("amount", 0.0),
                                 currency = obj.optString("currency", "RWF"),
-                                merchant = obj.optString("merchant", ""),
+                                merchant = merchant,
                                 description = obj.optString("description", ""),
                                 category = obj.optString("category", "Uncategorized"),
                                 fee = obj.optDouble("fee", 0.0),

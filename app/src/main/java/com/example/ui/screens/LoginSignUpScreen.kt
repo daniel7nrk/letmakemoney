@@ -32,7 +32,8 @@ fun LoginSignUpScreen(
     authManager: AuthManager,
     onLoginSuccess: () -> Unit,
     onSignUpSuccess: () -> Unit,
-    initialLanguage: AppLanguage = AppLanguage.ENGLISH
+    initialLanguage: AppLanguage = AppLanguage.ENGLISH,
+    onLanguageChanged: (AppLanguage) -> Unit = {}
 ) {
     var isSignUp by remember { mutableStateOf(false) }
     var currentLang by remember { mutableStateOf(initialLanguage) }
@@ -67,7 +68,9 @@ fun LoginSignUpScreen(
             ) {
                 Surface(
                     onClick = {
-                        currentLang = if (isFrench) AppLanguage.ENGLISH else AppLanguage.FRENCH
+                        val nextLang = if (isFrench) AppLanguage.ENGLISH else AppLanguage.FRENCH
+                        currentLang = nextLang
+                        onLanguageChanged(nextLang)
                     },
                     shape = RoundedCornerShape(999.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,

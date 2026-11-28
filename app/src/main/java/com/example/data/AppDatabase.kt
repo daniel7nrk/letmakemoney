@@ -61,7 +61,6 @@ abstract class AppDatabase : RoomDatabase() {
 
         suspend fun populateInitialData(database: AppDatabase) {
             seedDefaultCategoriesIfEmpty(database)
-            seedDefaultNotificationsIfEmpty(database)
         }
 
         suspend fun seedDefaultCategoriesIfEmpty(database: AppDatabase) {

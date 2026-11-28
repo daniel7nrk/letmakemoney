@@ -138,6 +138,17 @@ const I18N = {
     btnSignOutWorkspace: "Sign Out of Workspace",
     lblClearAllTx: "Clear All Transactions",
     subClearAllTx: "Permanently delete all local and cloud transaction records.",
+    periodDay: "Day",
+    periodWeek: "Week",
+    periodMonth: "Month",
+    btnCurrent: "Current",
+    lblTotalCollected: "Total Price Collected",
+    lblFeesCollected: "Total Fees",
+    titleDailyBreakdown: "Daily Price Collected Breakdown",
+    subDailyBreakdown: "Sorted chronologically by day.",
+    thTransactionsCount: "Transactions",
+    thCollectedPrice: "Price Collected",
+    btnImportCsvJson: "Import CSV / JSON",
     btnClearAllTx: "Clear All Data",
     statusOnline: "Online",
     statusOffline: "Offline (Local)"
@@ -268,6 +279,17 @@ const I18N = {
     lblClearAllTx: "Effacer toutes les transactions",
     subClearAllTx: "Supprimer définitivement toutes les transactions locales et cloud.",
     btnClearAllTx: "Effacer les données",
+    periodDay: "Jour",
+    periodWeek: "Semaine",
+    periodMonth: "Mois",
+    btnCurrent: "Actuel",
+    lblTotalCollected: "Prix Total Collecté",
+    lblFeesCollected: "Total des Frais",
+    titleDailyBreakdown: "Détail Quotidien des Prix Collectés",
+    subDailyBreakdown: "Trié chronologiquement par jour.",
+    thTransactionsCount: "Transactions",
+    thCollectedPrice: "Prix Collecté",
+    btnImportCsvJson: "Importer CSV / JSON",
     statusOnline: "En ligne",
     statusOffline: "Hors ligne (Local)"
   }
@@ -292,6 +314,8 @@ class App {
     this.notifications = [];
     this.activeTxFilter = 'ALL';
     this.activeNotifFilter = 'all';
+    this.reportPeriod = 'month';
+    this.reportSelectedDate = new Date();
     this.storage = storage;
     this.supabase = getSupabase();
   }
@@ -1077,16 +1101,93 @@ class App {
   // ==========================================
   // VIEW RENDERING: 5. ANALYTICS & REPORTS
   // ==========================================
+  getReportPeriodBounds() {
+    const ref = this.reportSelectedDate instanceof Date && !Number.isNaN(this.reportSelectedDate.getTime())
+      ? this.reportSelectedDate
+      : new Date();
+    const y = ref.getFullYear();
+    const m = ref.getMonth();
+    const d = ref.getDate();
+
+    if (this.reportPeriod === 'day') {
+      const start = new Date(y, m, d, 0, 0, 0, 0);
+      const end = new Date(y, m, d, 23, 59, 59, 999);
+      return { start, end };
+    }
+    if (this.reportPeriod === 'week') {
+      const mondayOffset = (ref.getDay() + 6) % 7; // Mon=0 .. Sun=6
+      const start = new Date(y, m, d - mondayOffset, 0, 0, 0, 0);
+      const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6, 23, 59, 59, 999);
+      return { start, end };
+    }
+    // Month mode: strictly starts on the 1st of that month
+    const start = new Date(y, m, 1, 0, 0, 0, 0);
+    const end = new Date(y, m + 1, 0, 23, 59, 59, 999);
+    return { start, end };
+  }
+
+  formatLocalDateInput(date) {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
   renderAnalytics() {
     const curr = this.selectedCountry.currencyCode;
+    const locale = this.lang === 'fr' ? 'fr-FR' : 'en-US';
+    const { start, end } = this.getReportPeriodBounds();
+
+    // Sync period pills & date controls
+    document.querySelectorAll('#report-period-pills .filter-pill').forEach(p => {
+      p.classList.toggle('is-active', p.dataset.period === this.reportPeriod);
+    });
+    const dayPicker = document.getElementById('report-day-picker');
+    const periodLabel = document.getElementById('report-period-label');
+    if (dayPicker) {
+      dayPicker.style.display = this.reportPeriod === 'day' ? 'inline-block' : 'none';
+      dayPicker.value = this.formatLocalDateInput(start);
+    }
+    if (periodLabel) {
+      if (this.reportPeriod === 'day') {
+        periodLabel.style.display = 'none';
+      } else {
+        periodLabel.style.display = 'inline-block';
+        if (this.reportPeriod === 'week') {
+          const sTxt = start.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+          const eTxt = end.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
+          periodLabel.textContent = `${sTxt} – ${eTxt}`;
+        } else {
+          // Month always starts on the 1st
+          const mTitle = start.toLocaleDateString(locale, { month: 'long', year: 'numeric' });
+          const sTxt = start.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+          const eTxt = end.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+          periodLabel.textContent = `${mTitle} (${sTxt} – ${eTxt})`;
+        }
+      }
+    }
+
+    // Filter transactions within [start, end]
+    const periodTxs = this.transactions
+      .filter(t => {
+        const ms = Number(t.dateEpochMillis) || 0;
+        return ms >= start.getTime() && ms <= end.getTime();
+      })
+      .sort((a, b) => (a.dateEpochMillis || 0) - (b.dateEpochMillis || 0));
+
+    let totalCollected = 0;
+    let totalFees = 0;
     let income = 0;
     let expense = 0;
     const catTotals = {};
 
-    this.transactions.forEach(t => {
-      const amt = Number(t.amount) || 0;
+    periodTxs.forEach(t => {
+      const amt = Math.abs(Number(t.amount) || 0);
+      const fee = Math.abs(Number(t.fee) || 0);
       const cat = t.category || 'Other';
-      if (cat.toLowerCase().includes('income')) {
+      totalCollected += amt;
+      totalFees += fee;
+      if (cat.toLowerCase().includes('income') || cat.toLowerCase().includes('salary')) {
         income += amt;
       } else {
         expense += amt;
@@ -1095,60 +1196,149 @@ class App {
     });
 
     const net = income - expense;
+    const elCollected = document.getElementById('report-total-collected');
+    const elTxCount = document.getElementById('report-tx-count');
     const elInc = document.getElementById('report-total-income');
     const elExp = document.getElementById('report-total-expense');
+    const elFees = document.getElementById('report-total-fees');
     const elNet = document.getElementById('report-net-savings');
 
+    if (elCollected) elCollected.textContent = `${totalCollected.toLocaleString()} ${curr}`;
+    if (elTxCount) {
+      elTxCount.textContent = this.lang === 'fr'
+        ? `${periodTxs.length} transaction(s)`
+        : `${periodTxs.length} transaction(s)`;
+    }
     if (elInc) elInc.textContent = `+${income.toLocaleString()} ${curr}`;
     if (elExp) elExp.textContent = `-${expense.toLocaleString()} ${curr}`;
+    if (elFees) elFees.textContent = `${totalFees.toLocaleString()} ${curr}`;
     if (elNet) {
       elNet.textContent = `${net >= 0 ? '+' : ''}${net.toLocaleString()} ${curr}`;
       elNet.className = `tnum ${net >= 0 ? 'net-surplus-positive' : 'net-surplus-negative'}`;
     }
 
-    // Historical Spending Velocity Chart (Calculated from actual transactions)
+    // Build chronological day buckets (sorted by day from start -> end)
+    const dayBuckets = [];
+    const bucketMap = new Map();
+    const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+    const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+
+    while (cursor <= endDay) {
+      const key = this.formatLocalDateInput(cursor);
+      const bucket = {
+        key,
+        date: new Date(cursor),
+        label: this.reportPeriod === 'month'
+          ? String(cursor.getDate())
+          : cursor.toLocaleDateString(locale, { weekday: 'short', day: 'numeric' }),
+        fullLabel: cursor.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
+        collected: 0,
+        fees: 0,
+        count: 0,
+        txs: []
+      };
+      dayBuckets.push(bucket);
+      bucketMap.set(key, bucket);
+      cursor.setDate(cursor.getDate() + 1);
+    }
+
+    periodTxs.forEach(t => {
+      const tDate = new Date(Number(t.dateEpochMillis) || 0);
+      const key = this.formatLocalDateInput(tDate);
+      const bucket = bucketMap.get(key);
+      if (bucket) {
+        bucket.collected += Math.abs(Number(t.amount) || 0);
+        bucket.fees += Math.abs(Number(t.fee) || 0);
+        bucket.count += 1;
+        bucket.txs.push(t);
+      }
+    });
+
+    // Bar Chart sorted chronologically by day
     const chartTimeline = document.getElementById('report-chart-timeline');
     if (chartTimeline) {
       chartTimeline.innerHTML = '';
-      const now = new Date();
-      const monthBuckets = [];
-      for (let i = 5; i >= 0; i--) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const monthName = d.toLocaleDateString(this.lang === 'fr' ? 'fr-FR' : 'en-US', { month: 'short' });
-        const year = d.getFullYear();
-        const month = d.getMonth();
-        let monthSpend = 0;
-        this.transactions.forEach(t => {
-          if (!t.category || !t.category.toLowerCase().includes('income')) {
-            const tDate = new Date(t.dateEpochMillis || 0);
-            if (tDate.getFullYear() === year && tDate.getMonth() === month) {
-              monthSpend += Math.abs(Number(t.amount) || 0);
-            }
-          }
+      if (this.reportPeriod === 'day') {
+        if (periodTxs.length === 0) {
+          chartTimeline.innerHTML = `<span style="color:var(--muted);margin:auto;">${this.lang === 'fr' ? 'Aucune donnée pour ce jour.' : 'No transactions for this day.'}</span>`;
+        } else {
+          const maxTx = Math.max(...periodTxs.map(t => Math.abs(Number(t.amount) || 0)), 1);
+          periodTxs.forEach(t => {
+            const val = Math.abs(Number(t.amount) || 0);
+            const heightPct = val > 0 ? Math.min(100, Math.max(12, Math.round((val / maxTx) * 100))) : 4;
+            const timeLbl = new Date(Number(t.dateEpochMillis) || 0).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+            const col = document.createElement('div');
+            col.className = 'chart-bar-col';
+            col.style.minWidth = '34px';
+            col.innerHTML = `
+              <div class="chart-bar-fill" style="height:${heightPct}%;background:var(--pine);" title="${t.merchant || 'Tx'}: ${val.toLocaleString()} ${curr}"></div>
+              <span class="chart-bar-lbl">${timeLbl}</span>
+            `;
+            chartTimeline.appendChild(col);
+          });
+        }
+      } else {
+        const maxDay = Math.max(...dayBuckets.map(b => b.collected), 1);
+        const todayKey = this.formatLocalDateInput(new Date());
+        dayBuckets.forEach(b => {
+          const heightPct = b.collected > 0 ? Math.min(100, Math.max(12, Math.round((b.collected / maxDay) * 100))) : 4;
+          const isToday = b.key === todayKey;
+          const col = document.createElement('div');
+          col.className = 'chart-bar-col';
+          col.style.minWidth = this.reportPeriod === 'month' ? '18px' : '32px';
+          col.innerHTML = `
+            <div class="chart-bar-fill" style="height:${heightPct}%;background:${b.collected > 0 ? (isToday ? 'var(--butter)' : 'var(--pine)') : 'var(--line-2)'};" title="${b.fullLabel}: ${b.collected.toLocaleString()} ${curr} (${b.count} tx)"></div>
+            <span class="chart-bar-lbl">${b.label}</span>
+          `;
+          chartTimeline.appendChild(col);
         });
-        monthBuckets.push({ name: monthName, val: monthSpend });
       }
-
-      const maxSpend = Math.max(...monthBuckets.map(b => b.val), 1);
-      monthBuckets.forEach((b, i) => {
-        const heightPct = b.val > 0 ? Math.min(100, Math.max(12, Math.round((b.val / maxSpend) * 100))) : 4;
-        const col = document.createElement('div');
-        col.className = 'chart-bar-col';
-        col.innerHTML = `
-          <div class="chart-bar-fill" style="height:${heightPct}%;background:${i === 5 ? 'var(--pine)' : 'var(--line-2)'};" title="${b.name}: ${b.val.toLocaleString()} ${curr}"></div>
-          <span class="chart-bar-lbl">${b.name}</span>
-        `;
-        chartTimeline.appendChild(col);
-      });
     }
 
-    // Spending Distribution by Category
+    // Daily Breakdown Table (sorted chronologically by day)
+    const breakdownBody = document.getElementById('report-daily-breakdown-body');
+    if (breakdownBody) {
+      breakdownBody.innerHTML = '';
+      if (this.reportPeriod === 'day') {
+        if (periodTxs.length === 0) {
+          breakdownBody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:24px;">${this.lang === 'fr' ? 'Aucune transaction enregistrée pour ce jour.' : 'No transactions recorded for this day.'}</td></tr>`;
+        } else {
+          periodTxs.forEach(t => {
+            const val = Math.abs(Number(t.amount) || 0);
+            const fee = Math.abs(Number(t.fee) || 0);
+            const timeStr = new Date(Number(t.dateEpochMillis) || 0).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+              <td style="white-space:nowrap;">${timeStr} — <strong>${t.merchant || 'Unknown'}</strong></td>
+              <td><span class="badge badge--plain">${t.category || 'General'}</span></td>
+              <td class="tnum" style="font-weight:700;">${val.toLocaleString()} ${curr}</td>
+              <td class="tnum" style="color:var(--muted);">${fee.toLocaleString()} ${curr}</td>
+            `;
+            breakdownBody.appendChild(tr);
+          });
+        }
+      } else {
+        dayBuckets.forEach(b => {
+          const tr = document.createElement('tr');
+          tr.style.opacity = b.count > 0 ? '1' : '0.55';
+          tr.innerHTML = `
+            <td style="white-space:nowrap;font-weight:${b.count > 0 ? '700' : '500'};">${b.fullLabel}</td>
+            <td>${b.count}</td>
+            <td class="tnum" style="font-weight:700;color:${b.collected > 0 ? 'var(--pine)' : 'var(--muted)'};">${b.collected.toLocaleString()} ${curr}</td>
+            <td class="tnum" style="color:var(--muted);">${b.fees.toLocaleString()} ${curr}</td>
+          `;
+          breakdownBody.appendChild(tr);
+        });
+      }
+    }
+
+    // Spending Distribution by Category (for selected period)
     const chartDonut = document.getElementById('report-chart-donut');
     if (chartDonut) {
       chartDonut.innerHTML = '';
       const entries = Object.entries(catTotals).sort((a, b) => b[1] - a[1]);
       if (entries.length === 0) {
-        chartDonut.innerHTML = '<span style="color:var(--muted);text-align:center;">No categorized expenses yet.</span>';
+        chartDonut.innerHTML = `<span style="color:var(--muted);text-align:center;">${this.lang === 'fr' ? 'Aucune dépense catégorisée sur cette période.' : 'No categorized expenses in this period.'}</span>`;
       } else {
         entries.forEach(([cat, val]) => {
           const pct = expense > 0 ? Math.round((val / expense) * 100) : 0;
@@ -1555,7 +1745,10 @@ class App {
     ['pill-tx-all', 'pill-tx-sms', 'pill-tx-manual'].forEach(id => {
       const pill = document.getElementById(id);
       if (pill) pill.addEventListener('click', () => {
-        document.querySelectorAll('.filter-pills-group .filter-pill').forEach(p => p.classList.remove('is-active'));
+        ['pill-tx-all', 'pill-tx-sms', 'pill-tx-manual'].forEach(pid => {
+          const p = document.getElementById(pid);
+          if (p) p.classList.remove('is-active');
+        });
         pill.classList.add('is-active');
         this.activeTxFilter = pill.dataset.filter || 'ALL';
         this.renderTransactions();
@@ -1600,6 +1793,50 @@ class App {
     if (btnSyncCloud) btnSyncCloud.addEventListener('click', () => {
       this.syncWithSupabase(true);
     });
+
+    // Analytics & Reports Period Controls (Day / Week / Month)
+    document.querySelectorAll('#report-period-pills .filter-pill').forEach(pill => {
+      pill.addEventListener('click', () => {
+        this.reportPeriod = pill.dataset.period || 'month';
+        this.renderAnalytics();
+      });
+    });
+
+    const btnReportPrev = document.getElementById('btn-report-prev');
+    if (btnReportPrev) btnReportPrev.addEventListener('click', () => {
+      const d = new Date(this.reportSelectedDate);
+      if (this.reportPeriod === 'day') d.setDate(d.getDate() - 1);
+      else if (this.reportPeriod === 'week') d.setDate(d.getDate() - 7);
+      else d.setMonth(d.getMonth() - 1, 1);
+      this.reportSelectedDate = d;
+      this.renderAnalytics();
+    });
+
+    const btnReportNext = document.getElementById('btn-report-next');
+    if (btnReportNext) btnReportNext.addEventListener('click', () => {
+      const d = new Date(this.reportSelectedDate);
+      if (this.reportPeriod === 'day') d.setDate(d.getDate() + 1);
+      else if (this.reportPeriod === 'week') d.setDate(d.getDate() + 7);
+      else d.setMonth(d.getMonth() + 1, 1);
+      this.reportSelectedDate = d;
+      this.renderAnalytics();
+    });
+
+    const btnReportCurrent = document.getElementById('btn-report-current');
+    if (btnReportCurrent) btnReportCurrent.addEventListener('click', () => {
+      this.reportSelectedDate = new Date();
+      this.renderAnalytics();
+    });
+
+    const dayPicker = document.getElementById('report-day-picker');
+    if (dayPicker) dayPicker.addEventListener('change', (e) => {
+      const val = e.target.value;
+      if (val && /^\d{4}-\d{2}-\d{2}$/.test(val)) {
+        const [yy, mm, dd] = val.split('-').map(Number);
+        this.reportSelectedDate = new Date(yy, mm - 1, dd);
+        this.renderAnalytics();
+      }
+    });
   }
 
   // ==========================================
@@ -1622,26 +1859,36 @@ class App {
       if (btn) btn.addEventListener('click', () => storage.exportBackup());
     });
 
-    // 4. Import Backup JSON
-    const fileImport = document.getElementById('file-import-backup');
-    if (fileImport) {
-      fileImport.addEventListener('change', async (e) => {
+    // 4. Import Backup (CSV or JSON) — resets input value so re-uploads always update
+    ['file-import-backup', 'file-report-import'].forEach(inputId => {
+      const fileInput = document.getElementById(inputId);
+      if (!fileInput) return;
+      fileInput.addEventListener('change', (e) => {
         const file = e.target.files[0];
         if (!file) return;
         const reader = new FileReader();
         reader.onload = async (ev) => {
-          const success = await storage.importBackup(ev.target.result);
-          if (success) {
-            await this.loadData();
-            this.renderCurrentView();
-            this.showToast(this.lang === 'fr' ? 'Sauvegarde restaurée avec succès !' : 'Backup restored successfully!');
-          } else {
-            this.showToast('Failed to import backup.', 'danger');
+          try {
+            const success = await storage.importBackup(ev.target.result);
+            if (success) {
+              await this.loadData();
+              this.renderCurrentView();
+              this.renderDashboard();
+              this.renderAnalytics();
+              if (navigator.onLine) {
+                this.syncWithSupabase();
+              }
+              this.showToast(this.lang === 'fr' ? 'Fichier importé et mis à jour avec succès !' : 'File imported and updated successfully!');
+            } else {
+              this.showToast(this.lang === 'fr' ? 'Échec de l’importation du fichier.' : 'Failed to import file.', 'danger');
+            }
+          } finally {
+            fileInput.value = '';
           }
         };
         reader.readAsText(file);
       });
-    }
+    });
 
     // 5. Clear All Transactions & Mock Reset
     const btnClearAll = document.getElementById('btn-clear-all-tx');

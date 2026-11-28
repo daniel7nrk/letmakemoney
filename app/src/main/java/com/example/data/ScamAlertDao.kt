@@ -26,6 +26,9 @@ interface ScamAlertDao {
     @Query("DELETE FROM scam_alerts WHERE id = :id")
     suspend fun deleteScamAlertById(id: Long)
 
+    @Query("DELETE FROM scam_alerts")
+    suspend fun deleteAllScamAlerts()
+
     @Query("SELECT * FROM scam_alerts WHERE sender = :sender AND body = :body AND dateEpochMillis >= :timeWindowMillis")
     suspend fun findRecentSimilarScams(sender: String, body: String, timeWindowMillis: Long): List<ScamAlertEntity>
 }

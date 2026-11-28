@@ -268,6 +268,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun importTransactionsFromContent(rawContent: String, onComplete: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val defaultCurr = selectedCountry.value.currencyCode
+            val imported = com.example.data.TransactionImportParser.parse(rawContent, defaultCurr)
+            if (imported.isNotEmpty()) {
+                repository.insertTransactions(imported)
+                SupabaseSyncManager.syncAllPendingData(getApplication())
+            }
+            onComplete(imported.size)
+        }
+    }
+
     fun loadOlderTransactions() {
         viewModelScope.launch {
             if (isLoadingOlder.value) return@launch

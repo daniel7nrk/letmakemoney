@@ -22,9 +22,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import android.app.DatePickerDialog
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.UploadFile
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import androidx.compose.ui.text.font.FontWeight
@@ -41,14 +46,110 @@ import com.example.ui.util.FormatUtil
 fun ReportsPageScreen(
     transactions: List<TransactionEntity>,
     categories: List<CategoryEntity>,
-    selectedCountry: Country
+    selectedCountry: Country,
+    onImportContent: (String, (Int) -> Unit) -> Unit = { _, cb -> cb(0) }
 ) {
     val context = LocalContext.current
-    var selectedTimeframe by remember { mutableStateOf("Monthly") }
+    var selectedTimeframe by remember { mutableStateOf("Month") }
+    var anchorMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var showExportDialog by remember { mutableStateOf(false) }
 
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                if (text.isNotBlank()) {
+                    onImportContent(text) { count ->
+                        val msg = if (count > 0) "Imported & updated $count transaction(s)" else "No valid transactions found in file"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    Toast.makeText(context, "Selected file is empty", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "Import failed: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     val currencyCode = selectedCountry.currencyCode
-    val confirmedTx = transactions.filter { it.status == "CONFIRMED" }
+
+    // Compute exact [startMillis, endMillis] for Day, Week (Mon-Sun), or Month (strictly 1st -> last day)
+    val (periodStartMillis, periodEndMillis, periodLabel) = remember(selectedTimeframe, anchorMillis) {
+        val cal = Calendar.getInstance().apply { timeInMillis = anchorMillis }
+        when (selectedTimeframe) {
+            "Day" -> {
+                val s = (cal.clone() as Calendar).apply {
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                val e = (cal.clone() as Calendar).apply {
+                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59); set(Calendar.MILLISECOND, 999)
+                }
+                val lbl = SimpleDateFormat("EEE, MMM d, yyyy", Locale.getDefault()).format(s.time)
+                Triple(s.timeInMillis, e.timeInMillis, lbl)
+            }
+            "Week" -> {
+                val s = (cal.clone() as Calendar).apply {
+                    firstDayOfWeek = Calendar.MONDAY
+                    set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                if (s.timeInMillis > cal.timeInMillis) {
+                    s.add(Calendar.DAY_OF_YEAR, -7)
+                }
+                val e = (s.clone() as Calendar).apply {
+                    add(Calendar.DAY_OF_YEAR, 6)
+                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59); set(Calendar.MILLISECOND, 999)
+                }
+                val fmt = SimpleDateFormat("MMM d", Locale.getDefault())
+                val fmtEnd = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+                Triple(s.timeInMillis, e.timeInMillis, "${fmt.format(s.time)} – ${fmtEnd.format(e.time)}")
+            }
+            else -> {
+                // Month strictly starts on the 1st of that month
+                val s = (cal.clone() as Calendar).apply {
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                val e = (s.clone() as Calendar).apply {
+                    set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59); set(Calendar.MILLISECOND, 999)
+                }
+                val mFmt = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+                val dFmt = SimpleDateFormat("MMM d", Locale.getDefault())
+                Triple(s.timeInMillis, e.timeInMillis, "${mFmt.format(s.time)} (${dFmt.format(s.time)} – ${dFmt.format(e.time)})")
+            }
+        }
+    }
+
+    val confirmedTx = transactions
+        .filter { it.status == "CONFIRMED" && it.dateEpochMillis in periodStartMillis..periodEndMillis }
+        .sortedBy { it.dateEpochMillis }
+
+    // Daily buckets sorted chronologically from periodStartMillis -> periodEndMillis
+    val dailyBuckets = remember(confirmedTx, periodStartMillis, periodEndMillis) {
+        val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val dayLabelFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+        val map = linkedMapOf<String, MutableList<TransactionEntity>>()
+        val cursor = Calendar.getInstance().apply {
+            timeInMillis = periodStartMillis
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        while (cursor.timeInMillis <= periodEndMillis) {
+            map[dayKeyFmt.format(cursor.time)] = mutableListOf()
+            cursor.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        confirmedTx.forEach { tx ->
+            val key = dayKeyFmt.format(Date(tx.dateEpochMillis))
+            map.getOrPut(key) { mutableListOf() }.add(tx)
+        }
+        map.entries.map { (key, list) ->
+            val d = dayKeyFmt.parse(key) ?: Date(periodStartMillis)
+            Triple(dayLabelFmt.format(d), list.sumOf { kotlin.math.abs(it.amount) }, list.size)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -73,7 +174,7 @@ fun ReportsPageScreen(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            // Timeframe Segmented Switch (Weekly / Monthly / Yearly)
+            // Timeframe Segmented Switch (Day / Week / Month)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -82,7 +183,7 @@ fun ReportsPageScreen(
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                     .padding(4.dp)
             ) {
-                listOf("Weekly", "Monthly", "Yearly").forEach { period ->
+                listOf("Day", "Week", "Month").forEach { period ->
                     val isSel = selectedTimeframe == period
                     Box(
                         modifier = Modifier
@@ -103,9 +204,83 @@ fun ReportsPageScreen(
                 }
             }
 
-            // Total Monthly Spending Card
+            // Period Navigation Bar (< Prev | Date/Range (click to pick day) | Current | Next >)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                TextButton(onClick = {
+                    val cal = Calendar.getInstance().apply { timeInMillis = anchorMillis }
+                    when (selectedTimeframe) {
+                        "Day" -> cal.add(Calendar.DAY_OF_YEAR, -1)
+                        "Week" -> cal.add(Calendar.DAY_OF_YEAR, -7)
+                        else -> { cal.add(Calendar.MONTH, -1); cal.set(Calendar.DAY_OF_MONTH, 1) }
+                    }
+                    anchorMillis = cal.timeInMillis
+                }) { Text("‹ Prev", fontWeight = FontWeight.Bold) }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                            if (selectedTimeframe == "Day") {
+                                val cal = Calendar.getInstance().apply { timeInMillis = anchorMillis }
+                                DatePickerDialog(
+                                    context,
+                                    { _, y, m, d ->
+                                        val picked = Calendar.getInstance().apply {
+                                            set(y, m, d, 12, 0, 0)
+                                        }
+                                        anchorMillis = picked.timeInMillis
+                                    },
+                                    cal.get(Calendar.YEAR),
+                                    cal.get(Calendar.MONTH),
+                                    cal.get(Calendar.DAY_OF_MONTH)
+                                ).show()
+                            }
+                        }
+                ) {
+                    Text(
+                        text = periodLabel,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (selectedTimeframe == "Day") {
+                        Text(
+                            text = "Tap to choose day",
+                            fontSize = 11.sp,
+                            color = RoyalBlue
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { anchorMillis = System.currentTimeMillis() }) {
+                        Text("Now", fontSize = 12.sp)
+                    }
+                    TextButton(onClick = {
+                        val cal = Calendar.getInstance().apply { timeInMillis = anchorMillis }
+                        when (selectedTimeframe) {
+                            "Day" -> cal.add(Calendar.DAY_OF_YEAR, 1)
+                            "Week" -> cal.add(Calendar.DAY_OF_YEAR, 7)
+                            else -> { cal.add(Calendar.MONTH, 1); cal.set(Calendar.DAY_OF_MONTH, 1) }
+                        }
+                        anchorMillis = cal.timeInMillis
+                    }) { Text("Next ›", fontWeight = FontWeight.Bold) }
+                }
+            }
+
+            // Total Price Collected Card
             val totalSpend = confirmedTx.filter { it.amount != 0.0 }.sumOf { kotlin.math.abs(it.amount) }
-            val totalFees = confirmedTx.sumOf { it.fee }
+            val totalFees = confirmedTx.sumOf { kotlin.math.abs(it.fee) }
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -116,7 +291,7 @@ fun ReportsPageScreen(
             ) {
                 Column(modifier = Modifier.padding(22.dp)) {
                     Text(
-                        "Total $selectedTimeframe Spending",
+                        "Total Price Collected ($selectedTimeframe)",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -128,6 +303,12 @@ fun ReportsPageScreen(
                             fontSize = 34.sp
                         ),
                         color = RoyalBlue
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${confirmedTx.size} transaction(s) • $periodLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -283,6 +464,116 @@ fun ReportsPageScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Daily Price Collected Breakdown (sorted chronologically by day)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (selectedTimeframe == "Day") "Transactions on $periodLabel" else "Daily Price Collected ($periodLabel)",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (selectedTimeframe == "Day") {
+                        if (confirmedTx.isEmpty()) {
+                            Text(
+                                text = "No transactions recorded for this day.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            confirmedTx.forEach { tx ->
+                                val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(tx.dateEpochMillis))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(tx.merchant.ifBlank { tx.category }, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text("$timeStr • ${tx.category}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(
+                                        text = FormatUtil.formatCurrency(kotlin.math.abs(tx.amount), currencyCode),
+                                        fontWeight = FontWeight.Bold,
+                                        color = RoyalBlue
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        dailyBuckets.forEach { (dayLbl, dayTotal, dayCount) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "$dayLbl ($dayCount)",
+                                    fontSize = 13.sp,
+                                    fontWeight = if (dayCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (dayCount > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = FormatUtil.formatCurrency(dayTotal, currencyCode),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (dayTotal > 0) RoyalBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Import CSV / JSON Financial Data Card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { importLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "application/json", "*/*")) },
+                shape = RoundedCornerShape(22.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.UploadFile,
+                        contentDescription = null,
+                        tint = RapportPine,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Import CSV / JSON Data",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            "Upload exported CSV or JSON to update transactions immediately",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 

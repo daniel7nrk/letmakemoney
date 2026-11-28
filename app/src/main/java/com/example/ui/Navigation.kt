@@ -342,6 +342,7 @@ fun AppNavigation(
                 LoginSignUpScreen(
                     authManager = viewModel.authManager,
                     initialLanguage = selectedLanguage,
+                    onLanguageChanged = { viewModel.selectLanguage(it) },
                     onLoginSuccess = {
                         if (userProfile?.pinHash.isNullOrBlank()) {
                             navController.navigate(Screen.PinSetup.route) {
@@ -362,11 +363,7 @@ fun AppNavigation(
                         }
                     },
                     onSignUpSuccess = {
-                        if (userProfile?.pinHash.isNullOrBlank()) {
-                            navController.navigate(Screen.PinSetup.route)
-                        } else {
-                            navController.navigate(Screen.ProfilePhoto.route)
-                        }
+                        navController.navigate(Screen.PinSetup.route)
                     }
                 )
             }
@@ -475,7 +472,10 @@ fun AppNavigation(
                 ReportsPageScreen(
                     transactions = allTransactions,
                     categories = categories,
-                    selectedCountry = selectedCountry
+                    selectedCountry = selectedCountry,
+                    onImportContent = { content, onDone ->
+                        viewModel.importTransactionsFromContent(content, onDone)
+                    }
                 )
             }
 
