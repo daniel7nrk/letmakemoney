@@ -57,6 +57,7 @@ const I18N = {
     filterAll: "All",
     filterSms: "Phone SMS Only",
     filterManual: "Manual Only",
+    filterBk: "BK Bank Only",
     thDate: "Date",
     thMerchant: "Merchant / Description",
     thCategory: "Category",
@@ -199,6 +200,7 @@ const I18N = {
     filterAll: "Tous",
     filterSms: "SMS Téléphone",
     filterManual: "Manuel",
+    filterBk: "Banque BK",
     thDate: "Date",
     thMerchant: "Commerçant / Description",
     thCategory: "Catégorie",
@@ -875,7 +877,14 @@ class App {
     tbody.innerHTML = '';
 
     let filtered = [...this.transactions];
-    if (this.activeTxFilter !== 'ALL') {
+    if (this.activeTxFilter === 'BK') {
+      filtered = filtered.filter(t => {
+        const src = (t.source || '').toUpperCase();
+        const merch = (t.merchant || '').toLowerCase();
+        const method = (t.paymentMethod || '').toLowerCase();
+        return src === 'BK' || merch.includes('bk') || method.includes('bk') || method.includes('bank of kigali');
+      });
+    } else if (this.activeTxFilter !== 'ALL') {
       filtered = filtered.filter(t => (t.source || 'MANUAL').toUpperCase() === this.activeTxFilter);
     }
     if (query) {
@@ -1834,10 +1843,10 @@ class App {
     }
 
     // Filter pills & search inputs
-    ['pill-tx-all', 'pill-tx-sms', 'pill-tx-manual'].forEach(id => {
+    ['pill-tx-all', 'pill-tx-sms', 'pill-tx-manual', 'pill-tx-bk'].forEach(id => {
       const pill = document.getElementById(id);
       if (pill) pill.addEventListener('click', () => {
-        ['pill-tx-all', 'pill-tx-sms', 'pill-tx-manual'].forEach(pid => {
+        ['pill-tx-all', 'pill-tx-sms', 'pill-tx-manual', 'pill-tx-bk'].forEach(pid => {
           const p = document.getElementById(pid);
           if (p) p.classList.remove('is-active');
         });
