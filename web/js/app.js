@@ -1066,12 +1066,35 @@ class App {
 
     // Delete Transaction Handlers
     tbody.querySelectorAll('.btn-del-tx').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const id = btn.dataset.id;
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const rawId = btn.dataset.id;
         if (!confirm(this.lang === 'fr' ? 'Supprimer cette transaction ?' : 'Delete this transaction?')) return;
-        await storage.deleteTransaction(id);
-        this.transactions = this.transactions.filter(t => t.id !== id);
+
+        const targetTx = this.transactions.find(t => String(t.id) === String(rawId));
+        const keyToDelete = targetTx ? targetTx.id : (/^\d+$/.test(rawId) ? Number(rawId) : rawId);
+
+        await storage.deleteTransaction(keyToDelete);
+        if (typeof keyToDelete === 'number') {
+          await storage.deleteTransaction(String(keyToDelete));
+        }
+
+        if (this.supabase && navigator.onLine) {
+          try {
+            const { data } = await this.supabase.auth.getSession();
+            const user = data?.session?.user;
+            if (user) {
+              await this.supabase.from('transactions').delete().eq('user_id', user.id).eq('id', keyToDelete);
+            }
+          } catch (err) {
+            console.warn('Supabase delete notice:', err);
+          }
+        }
+
+        this.transactions = this.transactions.filter(t => String(t.id) !== String(rawId));
         this.renderTransactions();
+        this.renderDashboard();
+        this.renderAnalytics();
         this.showToast(this.lang === 'fr' ? 'Transaction supprimée' : 'Transaction deleted');
       });
     });
