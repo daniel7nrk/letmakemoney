@@ -435,7 +435,7 @@
             </header>
 
             <!-- Filters & Search Toolbar -->
-            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px;">
               <div class="filter-pills-group">
                 <button type="button" class="filter-pill is-active" data-filter="ALL" id="pill-tx-all" data-i18n="filterAll">All</button>
                 <button type="button" class="filter-pill" data-filter="SMS" id="pill-tx-sms" data-i18n="filterSms">Phone SMS Only</button>
@@ -445,6 +445,29 @@
               <div class="field-wrap" style="width: 260px;">
                 <svg class="field-icon ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
                 <input type="text" id="tx-search-input" placeholder="Search merchant, category..." style="height: 38px; font-size: 13px;" />
+              </div>
+            </div>
+
+            <!-- Period Filter Toolbar (Day / Week / Month / Year / All) -->
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 16px;">
+              <div class="filter-pills-group" id="tx-period-pills">
+                <button type="button" class="filter-pill" data-period="day" id="pill-tx-period-day" data-i18n="periodDay">Day</button>
+                <button type="button" class="filter-pill" data-period="week" id="pill-tx-period-week" data-i18n="periodWeek">Week</button>
+                <button type="button" class="filter-pill" data-period="month" id="pill-tx-period-month" data-i18n="periodMonth">Month</button>
+                <button type="button" class="filter-pill" data-period="year" id="pill-tx-period-year" data-i18n="periodYear">Year</button>
+                <button type="button" class="filter-pill is-active" data-period="all" id="pill-tx-period-all" data-i18n="periodAll">All</button>
+              </div>
+              <div id="tx-nav-bar" style="display: none; align-items: center; gap: 6px; background: var(--well); padding: 4px 8px; border-radius: var(--r-ctl); flex-wrap: wrap;">
+                <button type="button" class="btn btn--ghost btn--sm" id="btn-tx-prev" style="padding: 4px 10px; height: 28px;" title="Previous">‹</button>
+                <input type="date" id="tx-day-picker" class="ctl" style="display: none; height: 28px; padding: 2px 8px; font-size: 12.5px; border-radius: 999px;" />
+                <span id="tx-period-label" style="font-size: 12.5px; font-weight: 700; min-width: 140px; text-align: center;"></span>
+                <div id="tx-year-range-wrap" style="display: none; align-items: center; gap: 4px;">
+                  <select id="select-tx-month-from" class="ctl ctl--select" style="height: 28px; padding: 2px 8px; font-size: 12px; border-radius: 999px;"></select>
+                  <span style="font-size: 12px; color: var(--muted);">–</span>
+                  <select id="select-tx-month-to" class="ctl ctl--select" style="height: 28px; padding: 2px 8px; font-size: 12px; border-radius: 999px;"></select>
+                </div>
+                <button type="button" class="btn btn--ghost btn--sm" id="btn-tx-next" style="padding: 4px 10px; height: 28px;" title="Next">›</button>
+                <button type="button" class="btn btn--ghost btn--sm" id="btn-tx-current" style="padding: 4px 10px; height: 28px; font-size: 11.5px;" data-i18n="btnCurrent">Current</button>
               </div>
             </div>
 
@@ -950,6 +973,39 @@
         <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px;">
           <button type="button" class="btn btn--ghost" id="btn-cancel-tx-modal" data-i18n="btnCancel">Cancel</button>
           <button type="submit" class="btn btn--ink" data-i18n="btnSaveTx">Save Transaction</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- MODAL: EDIT TRANSACTION (NOTE & CATEGORY)  -->
+  <!-- ========================================== -->
+  <div class="modal-overlay" id="modal-edit-tx">
+    <div class="modal-card">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+        <h3 style="font-size: 18px; font-weight: 700; margin: 0;" data-i18n="modalEditTxTitle">Edit Transaction Note & Category</h3>
+        <button type="button" class="btn btn--ghost btn--sm" id="btn-close-edit-tx-modal" style="border-radius: 999px;">✕</button>
+      </div>
+      <div style="background: var(--well); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12.5px;">
+        <div><span style="color: var(--muted);">Merchant:</span> <strong id="edit-tx-ro-merchant">—</strong></div>
+        <div><span style="color: var(--muted);">Amount:</span> <strong id="edit-tx-ro-amount">—</strong></div>
+        <div><span style="color: var(--muted);">Date:</span> <span id="edit-tx-ro-date">—</span></div>
+        <div><span style="color: var(--muted);">Source / Status:</span> <span id="edit-tx-ro-meta">—</span></div>
+      </div>
+      <form id="form-edit-tx" style="display: flex; flex-direction: column; gap: 14px;">
+        <input type="hidden" id="edit-tx-id" />
+        <label class="field" style="margin-bottom: 0;">
+          <span class="field__label" data-i18n="lblCategory">Category</span>
+          <select id="edit-tx-category" class="ctl ctl--select"></select>
+        </label>
+        <label class="field" style="margin-bottom: 0;">
+          <span class="field__label" data-i18n="lblShortNote">Note / Short Text</span>
+          <input type="text" id="edit-tx-note" maxlength="120" placeholder="Add a short note (optional)..." />
+        </label>
+        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px;">
+          <button type="button" class="btn btn--ghost" id="btn-cancel-edit-tx-modal" data-i18n="btnCancel">Cancel</button>
+          <button type="submit" class="btn btn--ink" data-i18n="btnSaveChanges">Save Changes</button>
         </div>
       </form>
     </div>

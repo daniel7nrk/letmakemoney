@@ -152,6 +152,9 @@ const I18N = {
     thTransactionsCount: "Transactions",
     thCollectedPrice: "Price Collected",
     btnImportCsvJson: "Import CSV / JSON",
+    modalEditTxTitle: "Edit Transaction Note & Category",
+    lblShortNote: "Note / Short Text",
+    btnSaveChanges: "Save Changes",
     btnClearAllTx: "Clear All Data",
     statusOnline: "Online",
     statusOffline: "Offline (Local)"
@@ -296,6 +299,9 @@ const I18N = {
     thTransactionsCount: "Transactions",
     thCollectedPrice: "Prix Collecté",
     btnImportCsvJson: "Importer CSV / JSON",
+    modalEditTxTitle: "Modifier Note & Catégorie",
+    lblShortNote: "Note / Texte court",
+    btnSaveChanges: "Enregistrer",
     statusOnline: "En ligne",
     statusOffline: "Hors ligne (Local)"
   }
@@ -319,6 +325,10 @@ class App {
     this.loans = [];
     this.notifications = [];
     this.activeTxFilter = 'ALL';
+    this.txPeriod = 'all';
+    this.txSelectedDate = new Date();
+    this.txMonthFrom = 0;
+    this.txMonthTo = 11;
     this.activeNotifFilter = 'all';
     this.reportPeriod = 'month';
     this.reportSelectedDate = new Date();
@@ -867,16 +877,126 @@ class App {
   // ==========================================
   // VIEW RENDERING: 2. TRANSACTIONS
   // ==========================================
+  computePeriodBounds(period, selectedDate, monthFrom = 0, monthTo = 11) {
+    const ref = selectedDate instanceof Date && !Number.isNaN(selectedDate.getTime())
+      ? selectedDate
+      : new Date();
+    const y = ref.getFullYear();
+    const m = ref.getMonth();
+    const d = ref.getDate();
+
+    if (period === 'day') {
+      return {
+        start: new Date(y, m, d, 0, 0, 0, 0),
+        end: new Date(y, m, d, 23, 59, 59, 999)
+      };
+    }
+    if (period === 'week') {
+      const mondayOffset = (ref.getDay() + 6) % 7;
+      const start = new Date(y, m, d - mondayOffset, 0, 0, 0, 0);
+      const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6, 23, 59, 59, 999);
+      return { start, end };
+    }
+    if (period === 'year') {
+      const fromM = Math.min(monthFrom, monthTo);
+      const toM = Math.max(monthFrom, monthTo);
+      return {
+        start: new Date(y, fromM, 1, 0, 0, 0, 0),
+        end: new Date(y, toM + 1, 0, 23, 59, 59, 999)
+      };
+    }
+    if (period === 'all') {
+      if (this.transactions.length === 0) {
+        return { start: new Date(y, m, 1, 0, 0, 0, 0), end: new Date(y, m + 1, 0, 23, 59, 59, 999) };
+      }
+      const times = this.transactions.map(t => Number(t.dateEpochMillis) || 0).filter(Boolean);
+      const minD = new Date(times.length ? Math.min(...times) : Date.now());
+      const maxD = new Date(times.length ? Math.max(...times) : Date.now());
+      return {
+        start: new Date(minD.getFullYear(), minD.getMonth(), 1, 0, 0, 0, 0),
+        end: new Date(maxD.getFullYear(), maxD.getMonth() + 1, 0, 23, 59, 59, 999)
+      };
+    }
+    return {
+      start: new Date(y, m, 1, 0, 0, 0, 0),
+      end: new Date(y, m + 1, 0, 23, 59, 59, 999)
+    };
+  }
+
+  syncPeriodControls(prefix, period, start, end, monthFrom, monthTo) {
+    const locale = this.lang === 'fr' ? 'fr-FR' : 'en-US';
+    document.querySelectorAll(`#${prefix}-period-pills .filter-pill`).forEach(p => {
+      p.classList.toggle('is-active', p.dataset.period === period);
+    });
+    const navBar = document.getElementById(`${prefix}-nav-bar`);
+    const dayPicker = document.getElementById(`${prefix}-day-picker`);
+    const periodLabel = document.getElementById(`${prefix}-period-label`);
+    const yearRangeWrap = document.getElementById(`${prefix}-year-range-wrap`);
+    const selFrom = document.getElementById(`select-${prefix}-month-from`);
+    const selTo = document.getElementById(`select-${prefix}-month-to`);
+
+    if (navBar) navBar.style.display = period === 'all' ? 'none' : 'inline-flex';
+    if (dayPicker) {
+      dayPicker.style.display = period === 'day' ? 'inline-block' : 'none';
+      dayPicker.value = this.formatLocalDateInput(start);
+    }
+    if (yearRangeWrap) {
+      yearRangeWrap.style.display = period === 'year' ? 'inline-flex' : 'none';
+      if (period === 'year' && selFrom && selTo) {
+        if (selFrom.options.length === 0) {
+          for (let mIdx = 0; mIdx < 12; mIdx++) {
+            const mLbl = new Date(2026, mIdx, 1).toLocaleDateString(locale, { month: 'short' });
+            selFrom.add(new Option(mLbl, String(mIdx)));
+            selTo.add(new Option(mLbl, String(mIdx)));
+          }
+        }
+        selFrom.value = String(monthFrom);
+        selTo.value = String(monthTo);
+      }
+    }
+    if (periodLabel) {
+      if (period === 'day') {
+        periodLabel.style.display = 'none';
+      } else {
+        periodLabel.style.display = 'inline-block';
+        if (period === 'week') {
+          const sTxt = start.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+          const eTxt = end.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
+          periodLabel.textContent = `${sTxt} – ${eTxt}`;
+          periodLabel.style.minWidth = '150px';
+        } else if (period === 'year') {
+          periodLabel.textContent = String(start.getFullYear());
+          periodLabel.style.minWidth = '56px';
+        } else {
+          periodLabel.style.minWidth = '150px';
+          const mTitle = start.toLocaleDateString(locale, { month: 'long', year: 'numeric' });
+          const sTxt = start.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+          const eTxt = end.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+          periodLabel.textContent = `${mTitle} (${sTxt} – ${eTxt})`;
+        }
+      }
+    }
+  }
+
   renderTransactions() {
     const curr = this.selectedCountry.currencyCode;
     const tbody = document.getElementById('all-transactions-body');
     const searchInput = document.getElementById('tx-search-input');
     const query = searchInput ? searchInput.value.toLowerCase().trim() : '';
 
+    const { start, end } = this.computePeriodBounds(this.txPeriod, this.txSelectedDate, this.txMonthFrom, this.txMonthTo);
+    this.syncPeriodControls('tx', this.txPeriod, start, end, this.txMonthFrom, this.txMonthTo);
+
     if (!tbody) return;
     tbody.innerHTML = '';
 
     let filtered = [...this.transactions];
+    if (this.txPeriod !== 'all') {
+      filtered = filtered.filter(t => {
+        const ms = Number(t.dateEpochMillis) || 0;
+        return ms >= start.getTime() && ms <= end.getTime();
+      });
+    }
     if (this.activeTxFilter === 'BK') {
       filtered = filtered.filter(t => {
         const src = (t.source || '').toUpperCase();
@@ -890,7 +1010,8 @@ class App {
     if (query) {
       filtered = filtered.filter(t =>
         (t.merchant || '').toLowerCase().includes(query) ||
-        (t.category || '').toLowerCase().includes(query)
+        (t.category || '').toLowerCase().includes(query) ||
+        (t.notes || '').toLowerCase().includes(query)
       );
     }
 
@@ -903,14 +1024,17 @@ class App {
 
     filtered.forEach(t => {
       const row = document.createElement('tr');
+      row.style.cursor = 'pointer';
+      row.title = this.lang === 'fr' ? 'Cliquer pour modifier la note / catégorie' : 'Click to edit note & category';
       const dateStr = t.dateEpochMillis ? new Date(t.dateEpochMillis).toLocaleDateString(this.lang === 'fr' ? 'fr-FR' : 'en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
       const isIncome = t.category && (t.category.toLowerCase().includes('income') || t.category.toLowerCase().includes('salary'));
       const amtColor = isIncome ? 'var(--good)' : 'var(--text)';
       const amtSign = isIncome ? '+' : '-';
+      const noteHtml = t.notes ? `<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${t.notes}</div>` : '';
 
       row.innerHTML = `
         <td style="color:var(--muted);white-space:nowrap;">${dateStr}</td>
-        <td><strong>${t.merchant || 'Unknown'}</strong></td>
+        <td><strong>${t.merchant || 'Unknown'}</strong>${noteHtml}</td>
         <td><span class="badge badge--plain">${t.category || 'General'}</span></td>
         <td><span class="status ${t.source === 'SMS' ? 'status--active' : ''}">${t.source || 'MANUAL'}</span></td>
         <td><span class="badge badge--plain" style="font-size:11px;">${t.status || 'COMPLETED'}</span></td>
@@ -920,6 +1044,10 @@ class App {
           <button type="button" class="btn btn--ghost btn--sm btn-del-tx" data-id="${t.id}" style="color:var(--bad);padding:4px 8px;">✕</button>
         </td>
       `;
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-del-tx')) return;
+        this.openEditTxModal(t);
+      });
       tbody.appendChild(row);
     });
 
@@ -1682,6 +1810,7 @@ class App {
   setupModals() {
     const modalTx = document.getElementById('modal-add-tx');
     const modalLoan = document.getElementById('modal-add-loan');
+    const modalEditTx = document.getElementById('modal-edit-tx');
 
     // Open Add Tx Modal
     ['btn-dash-add-tx', 'btn-tx-add-modal'].forEach(id => {
@@ -1698,6 +1827,12 @@ class App {
       if (btn) btn.addEventListener('click', () => modalTx.classList.remove('is-open'));
     });
 
+    // Close Edit Tx Modal
+    ['btn-close-edit-tx-modal', 'btn-cancel-edit-tx-modal'].forEach(id => {
+      const btn = document.getElementById(id);
+      if (btn) btn.addEventListener('click', () => modalEditTx && modalEditTx.classList.remove('is-open'));
+    });
+
     // Open Add Loan Modal
     ['btn-dash-add-loan', 'btn-add-loan-modal'].forEach(id => {
       const btn = document.getElementById(id);
@@ -1711,13 +1846,54 @@ class App {
     });
 
     // Click outside overlay to close
-    [modalTx, modalLoan].forEach(modal => {
+    [modalTx, modalLoan, modalEditTx].forEach(modal => {
       if (modal) {
         modal.addEventListener('click', (e) => {
           if (e.target === modal) modal.classList.remove('is-open');
         });
       }
     });
+  }
+
+  openEditTxModal(tx) {
+    const modal = document.getElementById('modal-edit-tx');
+    if (!modal || !tx) return;
+
+    const curr = this.selectedCountry.currencyCode;
+    const roMerchant = document.getElementById('edit-tx-ro-merchant');
+    const roAmount = document.getElementById('edit-tx-ro-amount');
+    const roDate = document.getElementById('edit-tx-ro-date');
+    const roMeta = document.getElementById('edit-tx-ro-meta');
+    const idInput = document.getElementById('edit-tx-id');
+    const catSelect = document.getElementById('edit-tx-category');
+    const noteInput = document.getElementById('edit-tx-note');
+
+    if (roMerchant) roMerchant.textContent = tx.merchant || 'Unknown';
+    if (roAmount) roAmount.textContent = `${Math.abs(Number(tx.amount) || 0).toLocaleString()} ${tx.currency || curr}`;
+    if (roDate) {
+      roDate.textContent = tx.dateEpochMillis
+        ? new Date(tx.dateEpochMillis).toLocaleString(this.lang === 'fr' ? 'fr-FR' : 'en-US')
+        : '—';
+    }
+    if (roMeta) roMeta.textContent = `${tx.source || 'MANUAL'} · ${tx.status || 'CONFIRMED'}`;
+    if (idInput) idInput.value = String(tx.id);
+
+    if (catSelect) {
+      catSelect.innerHTML = '';
+      const names = new Set(this.categories.map(c => c.name));
+      names.add('Uncategorized');
+      if (tx.category) names.add(tx.category);
+      names.forEach(name => {
+        const opt = document.createElement('option');
+        opt.value = name;
+        opt.textContent = name;
+        catSelect.appendChild(opt);
+      });
+      catSelect.value = tx.category || 'Uncategorized';
+    }
+    if (noteInput) noteInput.value = tx.notes || '';
+
+    modal.classList.add('is-open');
   }
 
   populateCategoryDropdown() {
@@ -1893,6 +2069,98 @@ class App {
     const btnSyncCloud = document.getElementById('btn-sync-supabase');
     if (btnSyncCloud) btnSyncCloud.addEventListener('click', () => {
       this.syncWithSupabase(true);
+    });
+
+    // Edit Transaction Note & Category Form (ONLY category & short note are editable)
+    const formEditTx = document.getElementById('form-edit-tx');
+    if (formEditTx) {
+      formEditTx.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const rawId = document.getElementById('edit-tx-id')?.value;
+        const newCat = document.getElementById('edit-tx-category')?.value || 'Uncategorized';
+        const newNote = (document.getElementById('edit-tx-note')?.value || '').trim();
+        const idx = this.transactions.findIndex(t => String(t.id) === String(rawId));
+        if (idx === -1) return;
+
+        const original = this.transactions[idx];
+        const updated = {
+          ...original,
+          category: newCat,
+          notes: newNote,
+          updatedAtEpochMillis: Date.now(),
+          isSynced: false
+        };
+        this.transactions[idx] = updated;
+        await storage.put('transactions', updated);
+        document.getElementById('modal-edit-tx')?.classList.remove('is-open');
+        this.renderTransactions();
+        this.renderDashboard();
+        this.renderAnalytics();
+        if (navigator.onLine) {
+          this.syncWithSupabase();
+        }
+        this.showToast(this.lang === 'fr' ? 'Note et catégorie mises à jour !' : 'Note & category updated!');
+      });
+    }
+
+    // Transactions Log Period Controls (Day / Week / Month / Year / All)
+    document.querySelectorAll('#tx-period-pills .filter-pill').forEach(pill => {
+      pill.addEventListener('click', () => {
+        this.txPeriod = pill.dataset.period || 'all';
+        this.renderTransactions();
+      });
+    });
+
+    const btnTxPrev = document.getElementById('btn-tx-prev');
+    if (btnTxPrev) btnTxPrev.addEventListener('click', () => {
+      const d = new Date(this.txSelectedDate);
+      if (this.txPeriod === 'day') d.setDate(d.getDate() - 1);
+      else if (this.txPeriod === 'week') d.setDate(d.getDate() - 7);
+      else if (this.txPeriod === 'year') d.setFullYear(d.getFullYear() - 1);
+      else d.setMonth(d.getMonth() - 1, 1);
+      this.txSelectedDate = d;
+      this.renderTransactions();
+    });
+
+    const btnTxNext = document.getElementById('btn-tx-next');
+    if (btnTxNext) btnTxNext.addEventListener('click', () => {
+      const d = new Date(this.txSelectedDate);
+      if (this.txPeriod === 'day') d.setDate(d.getDate() + 1);
+      else if (this.txPeriod === 'week') d.setDate(d.getDate() + 7);
+      else if (this.txPeriod === 'year') d.setFullYear(d.getFullYear() + 1);
+      else d.setMonth(d.getMonth() + 1, 1);
+      this.txSelectedDate = d;
+      this.renderTransactions();
+    });
+
+    const btnTxCurrent = document.getElementById('btn-tx-current');
+    if (btnTxCurrent) btnTxCurrent.addEventListener('click', () => {
+      this.txSelectedDate = new Date();
+      this.renderTransactions();
+    });
+
+    const txDayPicker = document.getElementById('tx-day-picker');
+    if (txDayPicker) txDayPicker.addEventListener('change', (e) => {
+      const val = e.target.value;
+      if (val && /^\d{4}-\d{2}-\d{2}$/.test(val)) {
+        const [yy, mm, dd] = val.split('-').map(Number);
+        this.txSelectedDate = new Date(yy, mm - 1, dd);
+        this.renderTransactions();
+      }
+    });
+
+    const selTxMonthFrom = document.getElementById('select-tx-month-from');
+    if (selTxMonthFrom) selTxMonthFrom.addEventListener('change', (e) => {
+      this.txMonthFrom = Number(e.target.value) || 0;
+      if (this.txMonthFrom > this.txMonthTo) this.txMonthTo = this.txMonthFrom;
+      this.renderTransactions();
+    });
+
+    const selTxMonthTo = document.getElementById('select-tx-month-to');
+    if (selTxMonthTo) selTxMonthTo.addEventListener('change', (e) => {
+      this.txMonthTo = Number(e.target.value) || 11;
+      if (this.txMonthTo < this.txMonthFrom) this.txMonthFrom = this.txMonthTo;
+      this.renderTransactions();
     });
 
     // Analytics & Reports Period Controls (Day / Week / Month)
