@@ -657,7 +657,7 @@ class App {
     if (!pill || !tab) return;
     pill.style.left = tab.offsetLeft + 'px';
     pill.style.width = tab.offsetWidth + 'px';
-    pill.style.opacity = '1';
+    pill.style.opacity = '0';
   }
 
   renderCurrentView(viewName) {
@@ -1254,10 +1254,11 @@ class App {
       }
     });
 
-    // Bar Chart sorted chronologically by day
+    // Bar Chart sorted chronologically by day (explicit pixel heights for reliable flexbox rendering)
     const chartTimeline = document.getElementById('report-chart-timeline');
     if (chartTimeline) {
       chartTimeline.innerHTML = '';
+      const maxBarPx = 175;
       if (this.reportPeriod === 'day') {
         if (periodTxs.length === 0) {
           chartTimeline.innerHTML = `<span style="color:var(--muted);margin:auto;">${this.lang === 'fr' ? 'Aucune donnée pour ce jour.' : 'No transactions for this day.'}</span>`;
@@ -1265,13 +1266,15 @@ class App {
           const maxTx = Math.max(...periodTxs.map(t => Math.abs(Number(t.amount) || 0)), 1);
           periodTxs.forEach(t => {
             const val = Math.abs(Number(t.amount) || 0);
-            const heightPct = val > 0 ? Math.min(100, Math.max(12, Math.round((val / maxTx) * 100))) : 4;
+            const barPx = val > 0 ? Math.max(10, Math.round((val / maxTx) * maxBarPx)) : 4;
             const timeLbl = new Date(Number(t.dateEpochMillis) || 0).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
             const col = document.createElement('div');
             col.className = 'chart-bar-col';
-            col.style.minWidth = '34px';
+            col.style.minWidth = '38px';
+            col.style.height = '100%';
             col.innerHTML = `
-              <div class="chart-bar-fill" style="height:${heightPct}%;background:var(--pine);" title="${t.merchant || 'Tx'}: ${val.toLocaleString()} ${curr}"></div>
+              <span style="font-size:10px;color:var(--muted);white-space:nowrap;">${val >= 1000 ? Math.round(val / 1000) + 'k' : val}</span>
+              <div class="chart-bar-fill" style="height:${barPx}px;background:var(--pine);" title="${t.merchant || 'Tx'}: ${val.toLocaleString()} ${curr}"></div>
               <span class="chart-bar-lbl">${timeLbl}</span>
             `;
             chartTimeline.appendChild(col);
@@ -1281,13 +1284,16 @@ class App {
         const maxDay = Math.max(...dayBuckets.map(b => b.collected), 1);
         const todayKey = this.formatLocalDateInput(new Date());
         dayBuckets.forEach(b => {
-          const heightPct = b.collected > 0 ? Math.min(100, Math.max(12, Math.round((b.collected / maxDay) * 100))) : 4;
+          const barPx = b.collected > 0 ? Math.max(10, Math.round((b.collected / maxDay) * maxBarPx)) : 4;
           const isToday = b.key === todayKey;
+          const shortAmt = b.collected >= 1000 ? `${Math.round(b.collected / 1000)}k` : (b.collected > 0 ? String(b.collected) : '');
           const col = document.createElement('div');
           col.className = 'chart-bar-col';
-          col.style.minWidth = this.reportPeriod === 'month' ? '18px' : '32px';
+          col.style.minWidth = this.reportPeriod === 'month' ? '18px' : '40px';
+          col.style.height = '100%';
           col.innerHTML = `
-            <div class="chart-bar-fill" style="height:${heightPct}%;background:${b.collected > 0 ? (isToday ? 'var(--butter)' : 'var(--pine)') : 'var(--line-2)'};" title="${b.fullLabel}: ${b.collected.toLocaleString()} ${curr} (${b.count} tx)"></div>
+            ${this.reportPeriod === 'week' && shortAmt ? `<span style="font-size:10px;color:var(--muted);white-space:nowrap;">${shortAmt}</span>` : ''}
+            <div class="chart-bar-fill" style="height:${barPx}px;background:${b.collected > 0 ? (isToday ? 'var(--butter)' : 'var(--pine)') : 'var(--line-2)'};" title="${b.fullLabel}: ${b.collected.toLocaleString()} ${curr} (${b.count} tx)"></div>
             <span class="chart-bar-lbl">${b.label}</span>
           `;
           chartTimeline.appendChild(col);
