@@ -347,13 +347,21 @@ class StorageService {
       ? Number(raw.dateEpochMillis)
       : this.parseDateToEpoch(raw.date || raw.Date);
 
+    const rawType = String(raw.type ?? raw.Type ?? raw['type of the transaction'] ?? '').trim().toLowerCase();
+    const isInflowType = rawType.includes('inflow') || rawType.includes('in flow') || rawType.includes('credit');
+    let category = String(raw.category ?? raw.Category ?? 'Uncategorized').trim();
+    if (isInflowType && (category === '' || category.toLowerCase() === 'uncategorized')) {
+      category = 'Cash Inflow';
+    }
+
     return {
       id,
       dateEpochMillis,
       updatedAtEpochMillis: Date.now(),
       merchant: String(raw.merchant ?? raw.Merchant ?? 'Unknown').trim(),
       description: String(raw.description ?? raw.Description ?? raw.merchant ?? raw.Merchant ?? '').trim(),
-      category: String(raw.category ?? raw.Category ?? 'Uncategorized').trim(),
+      category,
+      type: isInflowType ? 'INFLOW' : undefined,
       source: String(raw.source ?? raw.Source ?? 'MANUAL').trim().toUpperCase(),
       status: String(raw.status ?? raw.Status ?? 'CONFIRMED').trim().toUpperCase(),
       amount: Number(raw.amount ?? raw.Amount ?? 0) || 0,

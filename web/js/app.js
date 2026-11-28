@@ -737,6 +737,19 @@ class App {
   // ==========================================
   // VIEW RENDERING: 1. DASHBOARD
   // ==========================================
+  isInflowTx(t) {
+    if (!t) return false;
+    if (String(t.type || '').toUpperCase() === 'INFLOW') return true;
+    const cat = String(t.category || '').toLowerCase();
+    const desc = String(t.description || '').toLowerCase();
+    return cat.includes('inflow') ||
+      cat.includes('income') ||
+      cat.includes('salary') ||
+      cat.includes('credit') ||
+      cat.includes('deposit') ||
+      desc.includes('has been credited');
+  }
+
   renderDashboard() {
     const curr = this.selectedCountry.currencyCode;
     let totalIncome = 0;
@@ -744,7 +757,7 @@ class App {
 
     this.transactions.forEach(t => {
       const amt = Math.abs(Number(t.amount)) || 0;
-      if (t.category && (t.category.toLowerCase().includes('income') || t.category.toLowerCase().includes('salary'))) {
+      if (this.isInflowTx(t)) {
         totalIncome += amt;
       } else {
         totalExpense += amt;
@@ -784,7 +797,7 @@ class App {
       } else {
         recent.forEach(t => {
           const row = document.createElement('tr');
-          const isIncome = t.category && (t.category.toLowerCase().includes('income') || t.category.toLowerCase().includes('salary'));
+          const isIncome = this.isInflowTx(t);
           const amtColor = isIncome ? 'var(--good)' : 'var(--text)';
           const amtSign = isIncome ? '+' : '-';
           row.innerHTML = `
@@ -1027,7 +1040,7 @@ class App {
       row.style.cursor = 'pointer';
       row.title = this.lang === 'fr' ? 'Cliquer pour modifier la note / catégorie' : 'Click to edit note & category';
       const dateStr = t.dateEpochMillis ? new Date(t.dateEpochMillis).toLocaleDateString(this.lang === 'fr' ? 'fr-FR' : 'en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
-      const isIncome = t.category && (t.category.toLowerCase().includes('income') || t.category.toLowerCase().includes('salary'));
+      const isIncome = this.isInflowTx(t);
       const amtColor = isIncome ? 'var(--good)' : 'var(--text)';
       const amtSign = isIncome ? '+' : '-';
       const noteHtml = t.notes ? `<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${t.notes}</div>` : '';
@@ -1378,7 +1391,7 @@ class App {
       const cat = t.category || 'Other';
       totalCollected += amt;
       totalFees += fee;
-      if (cat.toLowerCase().includes('income') || cat.toLowerCase().includes('salary')) {
+      if (this.isInflowTx(t)) {
         income += amt;
       } else {
         expense += amt;
@@ -1652,8 +1665,8 @@ class App {
 
     let userSpent = 0;
     this.transactions.forEach(t => {
-      if (!t.category || !t.category.toLowerCase().includes('income')) {
-        userSpent += (Number(t.amount) || 0);
+      if (!this.isInflowTx(t)) {
+        userSpent += Math.abs(Number(t.amount) || 0);
       }
     });
 
@@ -1881,6 +1894,7 @@ class App {
     if (catSelect) {
       catSelect.innerHTML = '';
       const names = new Set(this.categories.map(c => c.name));
+      names.add('Cash Inflow');
       names.add('Uncategorized');
       if (tx.category) names.add(tx.category);
       names.forEach(name => {
@@ -1900,10 +1914,12 @@ class App {
     const select = document.getElementById('select-tx-category');
     if (!select) return;
     select.innerHTML = '';
-    this.categories.forEach(c => {
+    const names = new Set(this.categories.map(c => c.name));
+    names.add('Cash Inflow');
+    names.forEach(name => {
       const opt = document.createElement('option');
-      opt.value = c.name;
-      opt.textContent = c.name;
+      opt.value = name;
+      opt.textContent = name;
       select.appendChild(opt);
     });
   }

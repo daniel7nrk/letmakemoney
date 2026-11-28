@@ -417,13 +417,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            val parsed = SmsParser.parseSms(sender, body, catList, userCurrency)
+            val userName = userProfile.value?.name.orEmpty()
+            val parsed = SmsParser.parseSms(sender, body, catList, userCurrency, userName)
 
             if (parsed != null) {
                 if (!parsed.shouldRecord) {
+                    val msg = if (parsed.isSelfTransfer) {
+                        "Self-transfer (BK → MoMo): skipped to avoid double entry."
+                    } else {
+                        "Non-expense SMS: skipped."
+                    }
                     android.widget.Toast.makeText(
                         getApplication(),
-                        "Received money / non-expense SMS: Not auto-recorded as an expense.",
+                        msg,
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                     return@launch
@@ -438,7 +444,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     category = parsed.category,
                     fee = parsed.fee,
                     feeCategory = parsed.feeCategory,
-                    source = "SMS",
+                    source = parsed.source,
                     status = parsed.status,
                     paymentMethod = sender,
                     isSynced = false,

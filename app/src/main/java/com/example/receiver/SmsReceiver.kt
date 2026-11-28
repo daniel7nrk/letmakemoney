@@ -167,11 +167,13 @@ class SmsReceiver : BroadcastReceiver() {
             }
         }
 
+        val userName = AppDatabase.getDatabase(context).userProfileDao().getUserProfileDirect()?.name.orEmpty()
         val parsed = SmsParser.parseSms(
             sender = sender,
             body = body,
             categories = categories,
-            userCurrency = userCurrency
+            userCurrency = userCurrency,
+            userName = userName
         )
 
         if (parsed != null && parsed.shouldRecord) {
@@ -184,7 +186,7 @@ class SmsReceiver : BroadcastReceiver() {
                 category = parsed.category,
                 fee = parsed.fee,
                 feeCategory = parsed.feeCategory,
-                source = "SMS",
+                source = parsed.source,
                 status = parsed.status,
                 paymentMethod = sender,
                 isSynced = false,

@@ -403,8 +403,13 @@ fun ReportsPageScreen(
                 }
             }
 
-            // Total Price Collected Card
-            val totalSpend = confirmedTx.filter { it.amount != 0.0 }.sumOf { kotlin.math.abs(it.amount) }
+            // Separate Cash Inflows from Outflows (Inflows increase Balance/Income, NEVER Expenses)
+            val isInflowTx: (TransactionEntity) -> Boolean = { tx ->
+                val cat = tx.category.lowercase()
+                cat.contains("inflow") || cat.contains("income") || cat.contains("salary") || cat.contains("credit") || cat.contains("deposit")
+            }
+            val totalInflow = confirmedTx.filter { it.amount != 0.0 && isInflowTx(it) }.sumOf { kotlin.math.abs(it.amount) }
+            val totalSpend = confirmedTx.filter { it.amount != 0.0 && !isInflowTx(it) }.sumOf { kotlin.math.abs(it.amount) }
             val totalFees = confirmedTx.sumOf { kotlin.math.abs(it.fee) }
 
             Card(

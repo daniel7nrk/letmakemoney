@@ -15,7 +15,10 @@ data class ParsedSmsResult(
     val fee: Double = 0.0,
     val feeCategory: String = "Transaction Fee",
     val shouldRecord: Boolean = true,
-    val timestampEpochMillis: Long? = null
+    val timestampEpochMillis: Long? = null,
+    val isInflow: Boolean = false,
+    val isSelfTransfer: Boolean = false,
+    val source: String = "SMS"
 )
 
 object SmsParser {
@@ -37,7 +40,8 @@ object SmsParser {
         sender: String,
         body: String,
         categories: List<CategoryEntity>,
-        userCurrency: String
+        userCurrency: String,
+        userName: String = ""
     ): ParsedSmsResult? {
         val lowerBody = body.lowercase()
 
@@ -47,17 +51,34 @@ object SmsParser {
             return null // Ignore non-transaction SMS completely
         }
 
-        // Determine if message is incoming/received money (Record = No / No Leave it)
+        // Detect BK Bank SMS vs MoMo SMS
+        val isBkSms = lowerBody.contains("has been credited") ||
+            lowerBody.contains("has been debited") ||
+            lowerBody.contains("call bk:") ||
+            sender.contains("bk", ignoreCase = true)
+        val isBkCredit = lowerBody.contains("has been credited") || lowerBody.contains("credited rwf")
+
+        // Detect MoMo Received SMS
         val isReceived = lowerBody.contains("you have received") ||
-                (lowerBody.contains("received") && lowerBody.contains("from") &&
-                        !lowerBody.contains("payment") && !lowerBody.contains("transferred"))
-        val shouldRecord = !isReceived
+            (lowerBody.contains("received") && lowerBody.contains("from") &&
+                !lowerBody.contains("payment") && !lowerBody.contains("transferred"))
 
         // Step 2: Extract Amount & Currency
         val amountResult = extractAmountAndCurrency(body, userCurrency) ?: return null
 
         // Step 3: Extract Merchant / Counterparty
-        val merchant = extractMerchant(body, sender)
+        val merchant = if (isBkSms) extractBkMerchant(body) else extractMerchant(body, sender)
+
+        // Detect BK -> MoMo self-transfer (same user sending money to themselves)
+        val isBkToMomoSelfTransfer = isReceived && (
+            lowerBody.contains("fsp:bank of kigali") ||
+            lowerBody.contains("fspid:040") ||
+            (lowerBody.contains("acctid:") && lowerBody.contains("bank of kigali")) ||
+            (userName.isNotBlank() && isSamePerson(merchant, userName))
+        )
+
+        val isInflow = !isBkToMomoSelfTransfer && (isReceived || isBkCredit)
+        val shouldRecord = !isBkToMomoSelfTransfer
 
         // Step 4: Extract Fee
         val fee = extractFee(body)
@@ -65,33 +86,34 @@ object SmsParser {
         // Step 5: Extract Date & Time
         val timestamp = extractDate(body)
 
-        // Step 6: Keyword-based Category Auto-suggestion
-        var matchedCategory = "Uncategorized"
-        var status = "PENDING"
+        // Step 6: Category & Status
+        var matchedCategory = if (isInflow) "Cash Inflow" else "Uncategorized"
+        var status = if (isInflow) "CONFIRMED" else "PENDING"
 
-        for (cat in categories) {
-            val keywordsList = cat.keywords.split(",")
-                .map { it.trim().lowercase() }
-                .filter { it.isNotEmpty() && !GENERIC_SMS_WORDS.contains(it) }
+        if (!isInflow) {
+            for (cat in categories) {
+                val keywordsList = cat.keywords.split(",")
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotEmpty() && !GENERIC_SMS_WORDS.contains(it) }
 
-            val foundMatch = keywordsList.any { kw ->
-                lowerBody.contains(kw) || merchant.lowercase().contains(kw)
+                val foundMatch = keywordsList.any { kw ->
+                    lowerBody.contains(kw) || merchant.lowercase().contains(kw)
+                }
+                if (foundMatch) {
+                    matchedCategory = cat.name
+                    status = "CONFIRMED"
+                    break
+                }
             }
-            if (foundMatch) {
-                matchedCategory = cat.name
-                status = "CONFIRMED"
-                break
-            }
-        }
 
-        // Auto-categorize known common patterns if still uncategorized
-        if (matchedCategory == "Uncategorized") {
-            if (merchant.equals("Airtime", ignoreCase = true)) {
-                matchedCategory = categories.find { it.name.contains("Bill", ignoreCase = true) }?.name ?: "Bills"
-                status = "CONFIRMED"
-            } else if (merchant.equals("WASAC", ignoreCase = true)) {
-                matchedCategory = categories.find { it.name.contains("Utilities", ignoreCase = true) }?.name ?: "Rent & Utilities"
-                status = "CONFIRMED"
+            if (matchedCategory == "Uncategorized") {
+                if (merchant.equals("Airtime", ignoreCase = true)) {
+                    matchedCategory = categories.find { it.name.contains("Bill", ignoreCase = true) }?.name ?: "Bills"
+                    status = "CONFIRMED"
+                } else if (merchant.equals("WASAC", ignoreCase = true)) {
+                    matchedCategory = categories.find { it.name.contains("Utilities", ignoreCase = true) }?.name ?: "Rent & Utilities"
+                    status = "CONFIRMED"
+                }
             }
         }
 
@@ -99,17 +121,22 @@ object SmsParser {
             status = "PENDING"
         }
 
+        val sourceTag = if (isBkSms) "BK" else "SMS"
+
         return ParsedSmsResult(
             amount = amountResult.first,
             currency = amountResult.second,
             merchant = merchant,
-            description = "$merchant (SMS)",
+            description = if (isInflow) "$merchant (Cash Inflow)" else "$merchant ($sourceTag)",
             category = matchedCategory,
             status = status,
             fee = fee,
             feeCategory = "Transaction Fee",
             shouldRecord = shouldRecord,
-            timestampEpochMillis = timestamp
+            timestampEpochMillis = timestamp,
+            isInflow = isInflow,
+            isSelfTransfer = isBkToMomoSelfTransfer,
+            source = sourceTag
         )
     }
 
@@ -197,7 +224,18 @@ object SmsParser {
     }
 
     private fun extractFee(body: String): Double {
-        // Matches: "Fee 0 RWF", "Fee 300 RWF", "Fee was 20 RWF", ".Fee: 20RWF.", ".Fee: 100RWF.", "Fee: 20 RWF"
+        // Matches MoMo fees ("Fee 300 RWF", "Fee was 20 RWF", "Fee: 20 RWF")
+        // AND BK charges ("Txn Charge: RWF20", "Transaction Charge: RWF590")
+        val bkChargePattern = Pattern.compile("(?i)(?:txn charge|transaction charge):?\\s*(?:RWF|FRW|RF|KES|UGX|TZS|USD|BIF|SSP)?\\s*([0-9,]+(?:\\.[0-9]{1,2})?)")
+        val bkMatcher = bkChargePattern.matcher(body)
+        if (bkMatcher.find()) {
+            val charge = bkMatcher.group(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0
+            val notifPattern = Pattern.compile("(?i)notification charge:?\\s*(?:RWF|FRW|RF|KES|UGX|TZS|USD|BIF|SSP)?\\s*([0-9,]+(?:\\.[0-9]{1,2})?)")
+            val notifMatcher = notifPattern.matcher(body)
+            val notifCharge = if (notifMatcher.find()) notifMatcher.group(1)?.replace(",", "")?.toDoubleOrNull() ?: 0.0 else 0.0
+            return charge + notifCharge
+        }
+
         val pattern = Pattern.compile("(?i)(?:fee\\s+was|fee:|fee)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)\\s*(?:RWF|FRW|RF|KES|KSH|UGX|TZS|USD|BIF|SSP)?")
         val matcher = pattern.matcher(body)
         if (matcher.find()) {
@@ -208,6 +246,7 @@ object SmsParser {
     }
 
     private fun extractDate(body: String): Long? {
+        // MoMo format: "at 2026-11-23 16:10:52"
         val pattern = Pattern.compile("(?i)(?:at|completed at)\\s+([0-9]{4}-[0-9]{2}-[0-9]{2}\\s+[0-9]{2}:[0-9]{2}:[0-9]{2})")
         val matcher = pattern.matcher(body)
         if (matcher.find()) {
@@ -222,7 +261,43 @@ object SmsParser {
                 } catch (_: Exception) {}
             }
         }
+
+        // BK Bank format: "on 23-11-2026 16:05:24"
+        val bkPattern = Pattern.compile("(?i)\\bon\\s+([0-9]{2}-[0-9]{2}-[0-9]{4}\\s+[0-9]{2}:[0-9]{2}:[0-9]{2})")
+        val bkMatcher = bkPattern.matcher(body)
+        if (bkMatcher.find()) {
+            val dateStr = bkMatcher.group(1)
+            if (!dateStr.isNullOrBlank()) {
+                try {
+                    val sdf = SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.US)
+                    val parsedDate = sdf.parse(dateStr)
+                    if (parsedDate != null) {
+                        return parsedDate.time
+                    }
+                } catch (_: Exception) {}
+            }
+        }
         return null
+    }
+
+    private fun extractBkMerchant(body: String): String {
+        val descPattern = Pattern.compile("(?i)txn description:\\s*([^.\\n]+)")
+        val matcher = descPattern.matcher(body)
+        if (matcher.find()) {
+            val desc = matcher.group(1)?.trim().orEmpty()
+            if (desc.isNotBlank()) {
+                return "BK - ${desc.take(36)}"
+            }
+        }
+        return "BK BANK"
+    }
+
+    private fun isSamePerson(candidateName: String, userName: String): Boolean {
+        val aTokens = candidateName.lowercase().split(Regex("\\s+")).filter { it.length >= 3 }.toSet()
+        val bTokens = userName.lowercase().split(Regex("\\s+")).filter { it.length >= 3 }.toSet()
+        if (aTokens.isEmpty() || bTokens.isEmpty()) return false
+        val overlap = aTokens.intersect(bTokens).size
+        return overlap >= minOf(2, bTokens.size)
     }
 
     private fun extractMerchant(body: String, sender: String): String {

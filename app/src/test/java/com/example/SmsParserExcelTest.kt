@@ -44,13 +44,15 @@ class SmsParserExcelTest {
     }
 
     @Test
-    fun testRow3_Received_ShouldNotRecord() {
+    fun testRow3_Received_RecordsAsInflow() {
         val sms = "You have received 30000 RWF from Francoise CIZIGIRE M NTANE (250783336690) on your mobile money account at 2025-04-13 11:09:20. Message from sender: . Your new balance:75367 RWF. Financial Transaction Id: 20101936432."
         val res = SmsParser.parseSms("MTN", sms, categories, "RWF")
         assertNotNull(res)
         assertEquals(30000.0, res!!.amount, 0.01)
         assertEquals(0.0, res.fee, 0.01)
-        assertFalse(res.shouldRecord) // Record: No Leave it!
+        assertTrue(res.shouldRecord)
+        assertTrue(res.isInflow)
+        assertEquals("Cash Inflow", res.category)
     }
 
     @Test
@@ -65,23 +67,25 @@ class SmsParserExcelTest {
     }
 
     @Test
-    fun testRow5_Received_Mike_ShouldNotRecord() {
+    fun testRow5_Received_Mike_RecordsAsInflow() {
         val sms = "You have received 100 RWF from Mike s Dailly ltd Mike s Dailly ltd (*********336) at 2026-10-08 18:31:23. Balance:87302 RWF. FT Id: 31098712219"
         val res = SmsParser.parseSms("MTN", sms, categories, "RWF")
         assertNotNull(res)
         assertEquals(100.0, res!!.amount, 0.01)
         assertEquals(0.0, res.fee, 0.01)
-        assertFalse(res.shouldRecord)
+        assertTrue(res.shouldRecord)
+        assertTrue(res.isInflow)
     }
 
     @Test
-    fun testRow6_Received_Deborah_ShouldNotRecord() {
+    fun testRow6_Received_Deborah_RecordsAsInflow() {
         val sms = "You have received 30000 RWF from Deborah NGARUKA (*********726) at 2026-10-10 10:28:31 . Balance:87832 RWF. FT Id: 31134490104."
         val res = SmsParser.parseSms("MTN", sms, categories, "RWF")
         assertNotNull(res)
         assertEquals(30000.0, res!!.amount, 0.01)
         assertEquals(0.0, res.fee, 0.01)
-        assertFalse(res.shouldRecord)
+        assertTrue(res.shouldRecord)
+        assertTrue(res.isInflow)
     }
 
     @Test
@@ -162,12 +166,49 @@ class SmsParserExcelTest {
     }
 
     @Test
-    fun testRow14_Received_Floride_ShouldNotRecord() {
+    fun testRow14_Received_Floride_RecordsAsInflow() {
         val sms = "You have received 500 RWF from FLORIDE NYIRANDAYISABYE FLORIDE NYIRANDAYISABYE (*********157) at 2026-10-10 15:11:23. Balance:41507 RWF. FT Id: 31140289095"
         val res = SmsParser.parseSms("MTN", sms, categories, "RWF")
         assertNotNull(res)
         assertEquals(500.0, res!!.amount, 0.01)
         assertEquals(0.0, res.fee, 0.01)
+        assertTrue(res.shouldRecord)
+        assertTrue(res.isInflow)
+    }
+
+    @Test
+    fun testBkCredited_IsInflow() {
+        val sms = "Dear FRANCOISE CIZIGIRE M NTANE, your account ********6217 has been credited RWF323,800. Ref: FTCM26327GQJ9SCY8 on 23-11-2026 16:05:24. Txn Description: IB Bulk Transfer. Txn Charge: RWF0. Notification Charge: RWF0. Available Balance: RWF335,829. For inquiries call BK: 250788143000."
+        val res = SmsParser.parseSms("BK", sms, categories, "RWF")
+        assertNotNull(res)
+        assertEquals(323800.0, res!!.amount, 0.01)
+        assertEquals(0.0, res.fee, 0.01)
+        assertEquals("BK", res.source)
+        assertEquals("Cash Inflow", res.category)
+        assertTrue(res.isInflow)
+        assertTrue(res.shouldRecord)
+        assertNotNull(res.timestampEpochMillis)
+    }
+
+    @Test
+    fun testBkDebited_IsOutflowWithTransactionCharge() {
+        val sms = "Dear FRANCOISE CIZIGIRE M NTANE, your account ********6217 has been debited RWF250,000. Ref: TT26269JX9L6 on 26-09-2026 15:31:20. Txn Description: Cash Withdrawal in Local Currency. Transaction Charge: RWF590. Notification Charge: RWF0. Available Balance: RWF73,329. For inquiries call BK: 250788143000."
+        val res = SmsParser.parseSms("BK", sms, categories, "RWF")
+        assertNotNull(res)
+        assertEquals(250000.0, res!!.amount, 0.01)
+        assertEquals(590.0, res.fee, 0.01)
+        assertEquals("BK", res.source)
+        assertFalse(res.isInflow)
+        assertTrue(res.shouldRecord)
+        assertNotNull(res.timestampEpochMillis)
+    }
+
+    @Test
+    fun testBkToMomoSelfTransfer_ShouldNotDoubleRecord() {
+        val sms = "You have received 250000 RWF from FRANCOISE CIZIGIRE M NTANE (*********915) at 2026-11-23 16:10:52. Message from sender: Sender:FRANCOISE CIZIGIRE M NTANE,AcctId:100025916217,FSPId:040,FSP:Bank of Kigali. Balance:266496 RWF. FT Id: 32131847683."
+        val res = SmsParser.parseSms("MTN", sms, categories, "RWF", userName = "FRANCOISE CIZIGIRE M NTANE")
+        assertNotNull(res)
+        assertTrue(res!!.isSelfTransfer)
         assertFalse(res.shouldRecord)
     }
 }

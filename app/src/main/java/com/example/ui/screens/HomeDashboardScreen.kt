@@ -49,10 +49,16 @@ fun HomeDashboardScreen(
 ) {
     val currencyCode = selectedCountry.currencyCode
 
-    // Calculate total net spending
-    val totalExpense = transactions
-        .filter { it.status == "CONFIRMED" && it.amount != 0.0 }
-        .sumOf { kotlin.math.abs(it.amount) }
+    val isInflow: (TransactionEntity) -> Boolean = { tx ->
+        val cat = tx.category.lowercase()
+        cat.contains("inflow") || cat.contains("income") || cat.contains("salary") || cat.contains("credit") || cat.contains("deposit")
+    }
+
+    // Inflows increase Income & Balance, and NEVER increase Expenses
+    val confirmedTx = transactions.filter { it.status == "CONFIRMED" && it.amount != 0.0 }
+    val totalIncome = confirmedTx.filter(isInflow).sumOf { kotlin.math.abs(it.amount) }
+    val totalExpense = confirmedTx.filterNot(isInflow).sumOf { kotlin.math.abs(it.amount) }
+    val netBalance = totalIncome - totalExpense
 
     val recentConfirmed = transactions.filter { it.status == "CONFIRMED" }.take(6)
 
@@ -172,6 +178,15 @@ fun HomeDashboardScreen(
                             ),
                             color = Color.White
                         )
+
+                        if (totalIncome > 0.0) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Inflow: +${FormatUtil.formatCurrency(totalIncome, currencyCode)}  •  Net: ${FormatUtil.formatCurrency(netBalance, currencyCode)}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White.copy(alpha = 0.92f)
+                            )
+                        }
 
                         Spacer(modifier = Modifier.height(18.dp))
 
