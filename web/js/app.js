@@ -141,6 +141,8 @@ const I18N = {
     periodDay: "Day",
     periodWeek: "Week",
     periodMonth: "Month",
+    periodYear: "Year",
+    periodAll: "All",
     btnCurrent: "Current",
     lblTotalCollected: "Total Price Collected",
     lblFeesCollected: "Total Fees",
@@ -282,6 +284,8 @@ const I18N = {
     periodDay: "Jour",
     periodWeek: "Semaine",
     periodMonth: "Mois",
+    periodYear: "Année",
+    periodAll: "Tout",
     btnCurrent: "Actuel",
     lblTotalCollected: "Prix Total Collecté",
     lblFeesCollected: "Total des Frais",
@@ -316,6 +320,8 @@ class App {
     this.activeNotifFilter = 'all';
     this.reportPeriod = 'month';
     this.reportSelectedDate = new Date();
+    this.reportMonthFrom = 0;
+    this.reportMonthTo = 11;
     this.storage = storage;
     this.supabase = getSupabase();
   }
@@ -1120,6 +1126,27 @@ class App {
       const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6, 23, 59, 59, 999);
       return { start, end };
     }
+    if (this.reportPeriod === 'year') {
+      const fromM = Math.min(this.reportMonthFrom, this.reportMonthTo);
+      const toM = Math.max(this.reportMonthFrom, this.reportMonthTo);
+      const start = new Date(y, fromM, 1, 0, 0, 0, 0);
+      const end = new Date(y, toM + 1, 0, 23, 59, 59, 999);
+      return { start, end };
+    }
+    if (this.reportPeriod === 'all') {
+      if (this.transactions.length === 0) {
+        return { start: new Date(y, m, 1, 0, 0, 0, 0), end: new Date(y, m + 1, 0, 23, 59, 59, 999) };
+      }
+      const times = this.transactions.map(t => Number(t.dateEpochMillis) || 0).filter(Boolean);
+      const minMs = times.length ? Math.min(...times) : Date.now();
+      const maxMs = times.length ? Math.max(...times) : Date.now();
+      const minD = new Date(minMs);
+      const maxD = new Date(maxMs);
+      return {
+        start: new Date(minD.getFullYear(), minD.getMonth(), 1, 0, 0, 0, 0),
+        end: new Date(maxD.getFullYear(), maxD.getMonth() + 1, 0, 23, 59, 59, 999)
+      };
+    }
     // Month mode: strictly starts on the 1st of that month
     const start = new Date(y, m, 1, 0, 0, 0, 0);
     const end = new Date(y, m + 1, 0, 23, 59, 59, 999);
@@ -1142,11 +1169,33 @@ class App {
     document.querySelectorAll('#report-period-pills .filter-pill').forEach(p => {
       p.classList.toggle('is-active', p.dataset.period === this.reportPeriod);
     });
+    const navBar = document.getElementById('report-nav-bar');
     const dayPicker = document.getElementById('report-day-picker');
     const periodLabel = document.getElementById('report-period-label');
+    const yearRangeWrap = document.getElementById('report-year-range-wrap');
+    const selFrom = document.getElementById('select-report-month-from');
+    const selTo = document.getElementById('select-report-month-to');
+
+    if (navBar) {
+      navBar.style.display = this.reportPeriod === 'all' ? 'none' : 'inline-flex';
+    }
     if (dayPicker) {
       dayPicker.style.display = this.reportPeriod === 'day' ? 'inline-block' : 'none';
       dayPicker.value = this.formatLocalDateInput(start);
+    }
+    if (yearRangeWrap) {
+      yearRangeWrap.style.display = this.reportPeriod === 'year' ? 'inline-flex' : 'none';
+      if (this.reportPeriod === 'year' && selFrom && selTo) {
+        if (selFrom.options.length === 0) {
+          for (let mIdx = 0; mIdx < 12; mIdx++) {
+            const mLbl = new Date(2026, mIdx, 1).toLocaleDateString(locale, { month: 'short' });
+            selFrom.add(new Option(mLbl, String(mIdx)));
+            selTo.add(new Option(mLbl, String(mIdx)));
+          }
+        }
+        selFrom.value = String(this.reportMonthFrom);
+        selTo.value = String(this.reportMonthTo);
+      }
     }
     if (periodLabel) {
       if (this.reportPeriod === 'day') {
@@ -1157,8 +1206,12 @@ class App {
           const sTxt = start.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
           const eTxt = end.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
           periodLabel.textContent = `${sTxt} – ${eTxt}`;
+        } else if (this.reportPeriod === 'year') {
+          periodLabel.textContent = String(start.getFullYear());
+          periodLabel.style.minWidth = '56px';
         } else {
           // Month always starts on the 1st
+          periodLabel.style.minWidth = '150px';
           const mTitle = start.toLocaleDateString(locale, { month: 'long', year: 'numeric' });
           const sTxt = start.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
           const eTxt = end.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
@@ -1167,13 +1220,14 @@ class App {
       }
     }
 
-    // Filter transactions within [start, end]
-    const periodTxs = this.transactions
-      .filter(t => {
-        const ms = Number(t.dateEpochMillis) || 0;
-        return ms >= start.getTime() && ms <= end.getTime();
-      })
-      .sort((a, b) => (a.dateEpochMillis || 0) - (b.dateEpochMillis || 0));
+    // Filter transactions within [start, end] (or all transactions in 'all' mode)
+    const periodTxs = (this.reportPeriod === 'all'
+      ? [...this.transactions]
+      : this.transactions.filter(t => {
+          const ms = Number(t.dateEpochMillis) || 0;
+          return ms >= start.getTime() && ms <= end.getTime();
+        })
+    ).sort((a, b) => (a.dateEpochMillis || 0) - (b.dateEpochMillis || 0));
 
     let totalCollected = 0;
     let totalFees = 0;
@@ -1217,42 +1271,74 @@ class App {
       elNet.className = `tnum ${net >= 0 ? 'net-surplus-positive' : 'net-surplus-negative'}`;
     }
 
-    // Build chronological day buckets (sorted by day from start -> end)
+    // Build chronological buckets: monthly for 'year'/'all', daily for 'week'/'month'
     const dayBuckets = [];
     const bucketMap = new Map();
-    const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-    const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
-
-    while (cursor <= endDay) {
-      const key = this.formatLocalDateInput(cursor);
-      const bucket = {
-        key,
-        date: new Date(cursor),
-        label: this.reportPeriod === 'month'
-          ? String(cursor.getDate())
-          : cursor.toLocaleDateString(locale, { weekday: 'short', day: 'numeric' }),
-        fullLabel: cursor.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
-        collected: 0,
-        fees: 0,
-        count: 0,
-        txs: []
-      };
-      dayBuckets.push(bucket);
-      bucketMap.set(key, bucket);
-      cursor.setDate(cursor.getDate() + 1);
-    }
-
-    periodTxs.forEach(t => {
-      const tDate = new Date(Number(t.dateEpochMillis) || 0);
-      const key = this.formatLocalDateInput(tDate);
-      const bucket = bucketMap.get(key);
-      if (bucket) {
-        bucket.collected += Math.abs(Number(t.amount) || 0);
-        bucket.fees += Math.abs(Number(t.fee) || 0);
-        bucket.count += 1;
-        bucket.txs.push(t);
+    if (this.reportPeriod === 'year' || this.reportPeriod === 'all') {
+      const mCursor = new Date(start.getFullYear(), start.getMonth(), 1);
+      const mEnd = new Date(end.getFullYear(), end.getMonth(), 1);
+      while (mCursor <= mEnd) {
+        const key = `${mCursor.getFullYear()}-${String(mCursor.getMonth() + 1).padStart(2, '0')}`;
+        const bucket = {
+          key,
+          date: new Date(mCursor),
+          label: mCursor.toLocaleDateString(locale, { month: 'short' }),
+          fullLabel: mCursor.toLocaleDateString(locale, { month: 'long', year: 'numeric' }),
+          collected: 0,
+          fees: 0,
+          count: 0,
+          txs: []
+        };
+        dayBuckets.push(bucket);
+        bucketMap.set(key, bucket);
+        mCursor.setMonth(mCursor.getMonth() + 1, 1);
       }
-    });
+      periodTxs.forEach(t => {
+        const tDate = new Date(Number(t.dateEpochMillis) || 0);
+        const key = `${tDate.getFullYear()}-${String(tDate.getMonth() + 1).padStart(2, '0')}`;
+        const bucket = bucketMap.get(key);
+        if (bucket) {
+          bucket.collected += Math.abs(Number(t.amount) || 0);
+          bucket.fees += Math.abs(Number(t.fee) || 0);
+          bucket.count += 1;
+          bucket.txs.push(t);
+        }
+      });
+    } else {
+      const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+      const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+
+      while (cursor <= endDay) {
+        const key = this.formatLocalDateInput(cursor);
+        const bucket = {
+          key,
+          date: new Date(cursor),
+          label: this.reportPeriod === 'month'
+            ? String(cursor.getDate())
+            : cursor.toLocaleDateString(locale, { weekday: 'short', day: 'numeric' }),
+          fullLabel: cursor.toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
+          collected: 0,
+          fees: 0,
+          count: 0,
+          txs: []
+        };
+        dayBuckets.push(bucket);
+        bucketMap.set(key, bucket);
+        cursor.setDate(cursor.getDate() + 1);
+      }
+
+      periodTxs.forEach(t => {
+        const tDate = new Date(Number(t.dateEpochMillis) || 0);
+        const key = this.formatLocalDateInput(tDate);
+        const bucket = bucketMap.get(key);
+        if (bucket) {
+          bucket.collected += Math.abs(Number(t.amount) || 0);
+          bucket.fees += Math.abs(Number(t.fee) || 0);
+          bucket.count += 1;
+          bucket.txs.push(t);
+        }
+      });
+    }
 
     // Bar Chart sorted chronologically by day (explicit pixel heights for reliable flexbox rendering)
     const chartTimeline = document.getElementById('report-chart-timeline');
@@ -1292,7 +1378,7 @@ class App {
           col.style.minWidth = this.reportPeriod === 'month' ? '18px' : '40px';
           col.style.height = '100%';
           col.innerHTML = `
-            ${this.reportPeriod === 'week' && shortAmt ? `<span style="font-size:10px;color:var(--muted);white-space:nowrap;">${shortAmt}</span>` : ''}
+            ${this.reportPeriod !== 'month' && shortAmt ? `<span style="font-size:10px;color:var(--muted);white-space:nowrap;">${shortAmt}</span>` : ''}
             <div class="chart-bar-fill" style="height:${barPx}px;background:${b.collected > 0 ? (isToday ? 'var(--butter)' : 'var(--pine)') : 'var(--line-2)'};" title="${b.fullLabel}: ${b.collected.toLocaleString()} ${curr} (${b.count} tx)"></div>
             <span class="chart-bar-lbl">${b.label}</span>
           `;
@@ -1813,6 +1899,7 @@ class App {
       const d = new Date(this.reportSelectedDate);
       if (this.reportPeriod === 'day') d.setDate(d.getDate() - 1);
       else if (this.reportPeriod === 'week') d.setDate(d.getDate() - 7);
+      else if (this.reportPeriod === 'year') d.setFullYear(d.getFullYear() - 1);
       else d.setMonth(d.getMonth() - 1, 1);
       this.reportSelectedDate = d;
       this.renderAnalytics();
@@ -1823,8 +1910,27 @@ class App {
       const d = new Date(this.reportSelectedDate);
       if (this.reportPeriod === 'day') d.setDate(d.getDate() + 1);
       else if (this.reportPeriod === 'week') d.setDate(d.getDate() + 7);
+      else if (this.reportPeriod === 'year') d.setFullYear(d.getFullYear() + 1);
       else d.setMonth(d.getMonth() + 1, 1);
       this.reportSelectedDate = d;
+      this.renderAnalytics();
+    });
+
+    const selMonthFrom = document.getElementById('select-report-month-from');
+    if (selMonthFrom) selMonthFrom.addEventListener('change', (e) => {
+      this.reportMonthFrom = Number(e.target.value) || 0;
+      if (this.reportMonthFrom > this.reportMonthTo) {
+        this.reportMonthTo = this.reportMonthFrom;
+      }
+      this.renderAnalytics();
+    });
+
+    const selMonthTo = document.getElementById('select-report-month-to');
+    if (selMonthTo) selMonthTo.addEventListener('change', (e) => {
+      this.reportMonthTo = Number(e.target.value) || 11;
+      if (this.reportMonthTo < this.reportMonthFrom) {
+        this.reportMonthFrom = this.reportMonthTo;
+      }
       this.renderAnalytics();
     });
 

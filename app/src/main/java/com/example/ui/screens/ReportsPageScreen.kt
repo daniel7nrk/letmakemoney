@@ -52,6 +52,10 @@ fun ReportsPageScreen(
     val context = LocalContext.current
     var selectedTimeframe by remember { mutableStateOf("Month") }
     var anchorMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var yearFromMonth by remember { mutableStateOf(0) }
+    var yearToMonth by remember { mutableStateOf(11) }
+    var showFromMonthMenu by remember { mutableStateOf(false) }
+    var showToMonthMenu by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -76,8 +80,8 @@ fun ReportsPageScreen(
 
     val currencyCode = selectedCountry.currencyCode
 
-    // Compute exact [startMillis, endMillis] for Day, Week (Mon-Sun), or Month (strictly 1st -> last day)
-    val (periodStartMillis, periodEndMillis, periodLabel) = remember(selectedTimeframe, anchorMillis) {
+    // Compute exact [startMillis, endMillis] for Day, Week, Month (strictly 1st -> last day), Year (month range), or All
+    val (periodStartMillis, periodEndMillis, periodLabel) = remember(selectedTimeframe, anchorMillis, yearFromMonth, yearToMonth, transactions) {
         val cal = Calendar.getInstance().apply { timeInMillis = anchorMillis }
         when (selectedTimeframe) {
             "Day" -> {
@@ -107,6 +111,37 @@ fun ReportsPageScreen(
                 val fmtEnd = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
                 Triple(s.timeInMillis, e.timeInMillis, "${fmt.format(s.time)} – ${fmtEnd.format(e.time)}")
             }
+            "Year" -> {
+                val fromM = minOf(yearFromMonth, yearToMonth)
+                val toM = maxOf(yearFromMonth, yearToMonth)
+                val s = (cal.clone() as Calendar).apply {
+                    set(Calendar.MONTH, fromM)
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                val e = (cal.clone() as Calendar).apply {
+                    set(Calendar.MONTH, toM)
+                    set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59); set(Calendar.MILLISECOND, 999)
+                }
+                val mFmt = SimpleDateFormat("MMM", Locale.getDefault())
+                Triple(s.timeInMillis, e.timeInMillis, "${cal.get(Calendar.YEAR)} (${mFmt.format(s.time)} – ${mFmt.format(e.time)})")
+            }
+            "All" -> {
+                val minMs = transactions.minOfOrNull { it.dateEpochMillis } ?: cal.timeInMillis
+                val maxMs = transactions.maxOfOrNull { it.dateEpochMillis } ?: cal.timeInMillis
+                val s = Calendar.getInstance().apply {
+                    timeInMillis = minMs
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }
+                val e = Calendar.getInstance().apply {
+                    timeInMillis = maxMs
+                    set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+                    set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59); set(Calendar.MILLISECOND, 999)
+                }
+                Triple(s.timeInMillis, e.timeInMillis, "All Time")
+            }
             else -> {
                 // Month strictly starts on the 1st of that month
                 val s = (cal.clone() as Calendar).apply {
@@ -124,30 +159,56 @@ fun ReportsPageScreen(
         }
     }
 
-    val confirmedTx = transactions
-        .filter { it.status == "CONFIRMED" && it.dateEpochMillis in periodStartMillis..periodEndMillis }
-        .sortedBy { it.dateEpochMillis }
+    val confirmedTx = if (selectedTimeframe == "All") {
+        transactions.filter { it.status == "CONFIRMED" }.sortedBy { it.dateEpochMillis }
+    } else {
+        transactions.filter { it.status == "CONFIRMED" && it.dateEpochMillis in periodStartMillis..periodEndMillis }
+            .sortedBy { it.dateEpochMillis }
+    }
 
-    // Daily buckets sorted chronologically from periodStartMillis -> periodEndMillis
-    val dailyBuckets = remember(confirmedTx, periodStartMillis, periodEndMillis) {
-        val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        val dayLabelFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
-        val map = linkedMapOf<String, MutableList<TransactionEntity>>()
-        val cursor = Calendar.getInstance().apply {
-            timeInMillis = periodStartMillis
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }
-        while (cursor.timeInMillis <= periodEndMillis) {
-            map[dayKeyFmt.format(cursor.time)] = mutableListOf()
-            cursor.add(Calendar.DAY_OF_YEAR, 1)
-        }
-        confirmedTx.forEach { tx ->
-            val key = dayKeyFmt.format(Date(tx.dateEpochMillis))
-            map.getOrPut(key) { mutableListOf() }.add(tx)
-        }
-        map.entries.map { (key, list) ->
-            val d = dayKeyFmt.parse(key) ?: Date(periodStartMillis)
-            Triple(dayLabelFmt.format(d), list.sumOf { kotlin.math.abs(it.amount) }, list.size)
+    // Chronological buckets: monthly for Year/All, daily for Week/Month
+    val dailyBuckets = remember(confirmedTx, periodStartMillis, periodEndMillis, selectedTimeframe) {
+        if (selectedTimeframe == "Year" || selectedTimeframe == "All") {
+            val mKeyFmt = SimpleDateFormat("yyyy-MM", Locale.US)
+            val mLabelFmt = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+            val map = linkedMapOf<String, MutableList<TransactionEntity>>()
+            val cursor = Calendar.getInstance().apply {
+                timeInMillis = periodStartMillis
+                set(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }
+            while (cursor.timeInMillis <= periodEndMillis) {
+                map[mKeyFmt.format(cursor.time)] = mutableListOf()
+                cursor.add(Calendar.MONTH, 1)
+            }
+            confirmedTx.forEach { tx ->
+                val key = mKeyFmt.format(Date(tx.dateEpochMillis))
+                map.getOrPut(key) { mutableListOf() }.add(tx)
+            }
+            map.entries.map { (key, list) ->
+                val d = mKeyFmt.parse(key) ?: Date(periodStartMillis)
+                Triple(mLabelFmt.format(d), list.sumOf { kotlin.math.abs(it.amount) }, list.size)
+            }
+        } else {
+            val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val dayLabelFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+            val map = linkedMapOf<String, MutableList<TransactionEntity>>()
+            val cursor = Calendar.getInstance().apply {
+                timeInMillis = periodStartMillis
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }
+            while (cursor.timeInMillis <= periodEndMillis) {
+                map[dayKeyFmt.format(cursor.time)] = mutableListOf()
+                cursor.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            confirmedTx.forEach { tx ->
+                val key = dayKeyFmt.format(Date(tx.dateEpochMillis))
+                map.getOrPut(key) { mutableListOf() }.add(tx)
+            }
+            map.entries.map { (key, list) ->
+                val d = dayKeyFmt.parse(key) ?: Date(periodStartMillis)
+                Triple(dayLabelFmt.format(d), list.sumOf { kotlin.math.abs(it.amount) }, list.size)
+            }
         }
     }
 
@@ -174,7 +235,7 @@ fun ReportsPageScreen(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            // Timeframe Segmented Switch (Day / Week / Month)
+            // Timeframe Segmented Switch (Day / Week / Month / Year / All)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -183,7 +244,7 @@ fun ReportsPageScreen(
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                     .padding(4.dp)
             ) {
-                listOf("Day", "Week", "Month").forEach { period ->
+                listOf("Day", "Week", "Month", "Year", "All").forEach { period ->
                     val isSel = selectedTimeframe == period
                     Box(
                         modifier = Modifier
@@ -198,83 +259,147 @@ fun ReportsPageScreen(
                             text = period,
                             color = if (isSel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = if (isSel) FontWeight.Bold else FontWeight.SemiBold,
-                            fontSize = 14.sp
+                            fontSize = 13.sp,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
-            // Period Navigation Bar (< Prev | Date/Range (click to pick day) | Current | Next >)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                TextButton(onClick = {
-                    val cal = Calendar.getInstance().apply { timeInMillis = anchorMillis }
-                    when (selectedTimeframe) {
-                        "Day" -> cal.add(Calendar.DAY_OF_YEAR, -1)
-                        "Week" -> cal.add(Calendar.DAY_OF_YEAR, -7)
-                        else -> { cal.add(Calendar.MONTH, -1); cal.set(Calendar.DAY_OF_MONTH, 1) }
-                    }
-                    anchorMillis = cal.timeInMillis
-                }) { Text("‹ Prev", fontWeight = FontWeight.Bold) }
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            // Period Navigation Bar (hidden in All mode)
+            if (selectedTimeframe != "All") {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .clickable {
-                            if (selectedTimeframe == "Day") {
-                                val cal = Calendar.getInstance().apply { timeInMillis = anchorMillis }
-                                DatePickerDialog(
-                                    context,
-                                    { _, y, m, d ->
-                                        val picked = Calendar.getInstance().apply {
-                                            set(y, m, d, 12, 0, 0)
-                                        }
-                                        anchorMillis = picked.timeInMillis
-                                    },
-                                    cal.get(Calendar.YEAR),
-                                    cal.get(Calendar.MONTH),
-                                    cal.get(Calendar.DAY_OF_MONTH)
-                                ).show()
-                            }
-                        }
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = periodLabel,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (selectedTimeframe == "Day") {
-                        Text(
-                            text = "Tap to choose day",
-                            fontSize = 11.sp,
-                            color = RoyalBlue
-                        )
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { anchorMillis = System.currentTimeMillis() }) {
-                        Text("Now", fontSize = 12.sp)
-                    }
                     TextButton(onClick = {
                         val cal = Calendar.getInstance().apply { timeInMillis = anchorMillis }
                         when (selectedTimeframe) {
-                            "Day" -> cal.add(Calendar.DAY_OF_YEAR, 1)
-                            "Week" -> cal.add(Calendar.DAY_OF_YEAR, 7)
-                            else -> { cal.add(Calendar.MONTH, 1); cal.set(Calendar.DAY_OF_MONTH, 1) }
+                            "Day" -> cal.add(Calendar.DAY_OF_YEAR, -1)
+                            "Week" -> cal.add(Calendar.DAY_OF_YEAR, -7)
+                            "Year" -> cal.add(Calendar.YEAR, -1)
+                            else -> { cal.add(Calendar.MONTH, -1); cal.set(Calendar.DAY_OF_MONTH, 1) }
                         }
                         anchorMillis = cal.timeInMillis
-                    }) { Text("Next ›", fontWeight = FontWeight.Bold) }
+                    }) { Text("‹ Prev", fontWeight = FontWeight.Bold) }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                if (selectedTimeframe == "Day") {
+                                    val cal = Calendar.getInstance().apply { timeInMillis = anchorMillis }
+                                    DatePickerDialog(
+                                        context,
+                                        { _, y, m, d ->
+                                            val picked = Calendar.getInstance().apply {
+                                                set(y, m, d, 12, 0, 0)
+                                            }
+                                            anchorMillis = picked.timeInMillis
+                                        },
+                                        cal.get(Calendar.YEAR),
+                                        cal.get(Calendar.MONTH),
+                                        cal.get(Calendar.DAY_OF_MONTH)
+                                    ).show()
+                                }
+                            }
+                    ) {
+                        Text(
+                            text = periodLabel,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (selectedTimeframe == "Day") {
+                            Text(
+                                text = "Tap to choose day",
+                                fontSize = 11.sp,
+                                color = RoyalBlue
+                            )
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { anchorMillis = System.currentTimeMillis() }) {
+                            Text("Now", fontSize = 12.sp)
+                        }
+                        TextButton(onClick = {
+                            val cal = Calendar.getInstance().apply { timeInMillis = anchorMillis }
+                            when (selectedTimeframe) {
+                                "Day" -> cal.add(Calendar.DAY_OF_YEAR, 1)
+                                "Week" -> cal.add(Calendar.DAY_OF_YEAR, 7)
+                                "Year" -> cal.add(Calendar.YEAR, 1)
+                                else -> { cal.add(Calendar.MONTH, 1); cal.set(Calendar.DAY_OF_MONTH, 1) }
+                            }
+                            anchorMillis = cal.timeInMillis
+                        }) { Text("Next ›", fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
+
+            // Month Range Picker when Year is selected
+            if (selectedTimeframe == "Year") {
+                val monthNames = remember {
+                    (0..11).map { m ->
+                        SimpleDateFormat("MMM", Locale.getDefault()).format(
+                            Calendar.getInstance().apply { set(Calendar.MONTH, m); set(Calendar.DAY_OF_MONTH, 1) }.time
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = { showFromMonthMenu = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("From: ${monthNames.getOrElse(yearFromMonth) { "Jan" }}", fontSize = 13.sp)
+                        }
+                        DropdownMenu(expanded = showFromMonthMenu, onDismissRequest = { showFromMonthMenu = false }) {
+                            monthNames.forEachIndexed { idx, mName ->
+                                DropdownMenuItem(
+                                    text = { Text(mName) },
+                                    onClick = {
+                                        yearFromMonth = idx
+                                        if (yearFromMonth > yearToMonth) yearToMonth = idx
+                                        showFromMonthMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = { showToMonthMenu = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("To: ${monthNames.getOrElse(yearToMonth) { "Dec" }}", fontSize = 13.sp)
+                        }
+                        DropdownMenu(expanded = showToMonthMenu, onDismissRequest = { showToMonthMenu = false }) {
+                            monthNames.forEachIndexed { idx, mName ->
+                                DropdownMenuItem(
+                                    text = { Text(mName) },
+                                    onClick = {
+                                        yearToMonth = idx
+                                        if (yearToMonth < yearFromMonth) yearFromMonth = idx
+                                        showToMonthMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
