@@ -17,8 +17,13 @@ import androidx.work.WorkManager
 import com.example.ui.AppNavigation
 import com.example.ui.MainViewModel
 import com.example.ui.theme.MyApplicationTheme
+import com.example.worker.MidnightBalanceWorker
 import com.example.worker.PendingReviewWorker
 import com.example.worker.SpendingReportWorker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 class MainActivity : FragmentActivity() {
@@ -31,9 +36,13 @@ class MainActivity : FragmentActivity() {
 
         requestSmsAndNotificationPermissions()
 
-        // Schedule WorkManager for pending transaction reviews & spending reports
+        // Schedule WorkManager for pending transaction reviews, spending reports & 00:00 balance snapshots
         schedulePendingReviewWorker()
         scheduleSpendingReportWorker()
+        scheduleMidnightBalanceWorker()
+        CoroutineScope(Dispatchers.IO).launch {
+            com.example.data.BalanceLedgerHelper.ensureTodaySnapshot(applicationContext, false, "00:00 Auto")
+        }
 
         // Background Supabase sync (100% offline-first: runs only if online, never blocks)
         com.example.sync.SupabaseSyncManager.syncIfOnline(applicationContext)
@@ -105,6 +114,30 @@ class MainActivity : FragmentActivity() {
             WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(
                 "spending_report_worker",
                 ExistingPeriodicWorkPolicy.KEEP,
+                workRequest
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun scheduleMidnightBalanceWorker() {
+        try {
+            val now = Calendar.getInstance()
+            val nextMidnight = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 5)
+                set(Calendar.MILLISECOND, 0)
+                if (!after(now)) add(Calendar.DAY_OF_YEAR, 1)
+            }
+            val initialDelayMs = (nextMidnight.timeInMillis - now.timeInMillis).coerceAtLeast(1000L)
+            val workRequest = PeriodicWorkRequestBuilder<MidnightBalanceWorker>(24, TimeUnit.HOURS)
+                .setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+                .build()
+            WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(
+                "midnight_balance_worker",
+                ExistingPeriodicWorkPolicy.UPDATE,
                 workRequest
             )
         } catch (e: Exception) {

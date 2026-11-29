@@ -16,9 +16,10 @@ import kotlinx.coroutines.launch
         UserProfileEntity::class,
         UserEntity::class,
         ScamAlertEntity::class,
-        AppNotificationEntity::class
+        AppNotificationEntity::class,
+        BalanceSnapshotEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,6 +29,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun userDao(): UserDao
     abstract fun scamAlertDao(): ScamAlertDao
     abstract fun notificationDao(): AppNotificationDao
+    abstract fun balanceSnapshotDao(): BalanceSnapshotDao
 
     companion object {
         @Volatile

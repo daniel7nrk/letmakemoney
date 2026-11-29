@@ -231,6 +231,12 @@
         </svg>
         <span class="dock__tip" data-i18n="navAnalytics">Analytics</span>
       </a>
+      <a class="dock__btn" href="#/balance" data-target="balance" aria-label="Balance">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3v18M17 6.5c0-1.93-2.24-3.5-5-3.5s-5 1.57-5 3.5S9.24 10 12 10s5 1.57 5 3.5S14.76 17 12 17s-5-1.57-5-3.5"/>
+        </svg>
+        <span class="dock__tip" data-i18n="navBalance">Balance</span>
+      </a>
       <a class="dock__btn" href="#/category" data-target="category" aria-label="Category">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
           <path d="m20.59 13.41-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/>
@@ -275,6 +281,7 @@
             <a class="tab" href="#/loans" data-target="loans" data-i18n="tabLoans">Loans</a>
             <a class="tab" href="#/notification" data-target="notification" data-i18n="tabNotifications">Notifications</a>
             <a class="tab" href="#/analytics" data-target="analytics" data-i18n="tabAnalytics">Analytics</a>
+            <a class="tab" href="#/balance" data-target="balance" data-i18n="tabBalance">Balance</a>
             <a class="tab" href="#/category" data-target="category" data-i18n="tabCategory">Category</a>
             <a class="tab" href="#/family" data-target="family" data-i18n="tabFamily">Family</a>
             <a class="tab" href="#/settings" data-target="settings" data-i18n="tabSettings">Settings</a>
@@ -699,6 +706,105 @@
                   <span data-i18n="btnDownloadJson">Download JSON Backup</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========================================== -->
+        <!-- VIEW 5B: BALANCE (00:00 LOCAL SNAPSHOTS)   -->
+        <!-- ========================================== -->
+        <section class="view" data-view="balance" hidden>
+          <header class="head" style="margin-bottom: 16px; flex-wrap: wrap; gap: 14px;">
+            <div class="head__lead">
+              <h1 class="head__title" data-i18n="titleBalance">Balance &amp; 00:00 Ledger</h1>
+              <p class="card__sub" data-i18n="subBalance">Tracks starting balance at 00:00 local time, gains, spending, and balance left for MoMo &amp; BK Bank.</p>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+              <!-- Wallet Filter Pills -->
+              <div class="filter-pills-group" id="balance-wallet-pills">
+                <button type="button" class="filter-pill is-active" data-wallet="COMBINED" id="pill-bal-combined" data-i18n="walletCombined">Combined</button>
+                <button type="button" class="filter-pill" data-wallet="MOMO" id="pill-bal-momo">MoMo</button>
+                <button type="button" class="filter-pill" data-wallet="BK" id="pill-bal-bk">BK Bank</button>
+              </div>
+              <!-- Period Selector -->
+              <div class="filter-pills-group" id="balance-period-pills">
+                <button type="button" class="filter-pill" data-period="day" id="pill-bal-day" data-i18n="periodDay">Day</button>
+                <button type="button" class="filter-pill" data-period="week" id="pill-bal-week" data-i18n="periodWeek">Week</button>
+                <button type="button" class="filter-pill is-active" data-period="month" id="pill-bal-month" data-i18n="periodMonth">Month</button>
+                <button type="button" class="filter-pill" data-period="year" id="pill-bal-year" data-i18n="periodYear">Year</button>
+              </div>
+              <div id="balance-nav-bar" style="display: inline-flex; align-items: center; gap: 6px; background: var(--well); padding: 4px 8px; border-radius: var(--r-ctl); flex-wrap: wrap;">
+                <button type="button" class="btn btn--ghost btn--sm" id="btn-bal-prev" style="padding: 4px 10px; height: 28px;" title="Previous">‹</button>
+                <input type="date" id="balance-day-picker" class="ctl" style="display: none; height: 28px; padding: 2px 8px; font-size: 12.5px; border-radius: 999px;" />
+                <span id="balance-period-label" style="font-size: 12.5px; font-weight: 700; min-width: 140px; text-align: center;"></span>
+                <button type="button" class="btn btn--ghost btn--sm" id="btn-bal-next" style="padding: 4px 10px; height: 28px;" title="Next">›</button>
+                <button type="button" class="btn btn--ghost btn--sm" id="btn-bal-current" style="padding: 4px 10px; height: 28px; font-size: 11.5px;" data-i18n="btnCurrent">Current</button>
+              </div>
+            </div>
+          </header>
+
+          <!-- 4 Summary Cards -->
+          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin-bottom: 20px;">
+            <div class="card">
+              <span class="card__sub" data-i18n="lblStartingBalance">Starting Balance (00:00)</span>
+              <div style="font-size: 26px; font-weight: 700; color: var(--text); margin-top: 6px;" class="tnum" id="bal-starting">0 RWF</div>
+              <small style="color: var(--muted); font-size: 11.5px; margin-top: 4px; display: block;" id="bal-starting-sub">At 00:00 local time</small>
+            </div>
+            <div class="card">
+              <span class="card__sub" data-i18n="lblMoneyGained">Money Gained (Inflow)</span>
+              <div style="font-size: 26px; font-weight: 700; color: var(--good); margin-top: 6px;" class="tnum" id="bal-gained">+0 RWF</div>
+              <small style="color: var(--muted); font-size: 11.5px; margin-top: 4px; display: block;" id="bal-gained-sub">0 inflow(s)</small>
+            </div>
+            <div class="card">
+              <span class="card__sub" data-i18n="lblMoneySpent">Money Spent (Outflow)</span>
+              <div style="font-size: 26px; font-weight: 700; color: var(--bad); margin-top: 6px;" class="tnum" id="bal-spent">-0 RWF</div>
+              <small style="color: var(--muted); font-size: 11.5px; margin-top: 4px; display: block;" id="bal-spent-sub">0 outflow(s) incl. fees</small>
+            </div>
+            <div class="card">
+              <span class="card__sub" data-i18n="lblBalanceLeft">Balance Left (Ending)</span>
+              <div style="font-size: 26px; font-weight: 700; color: var(--pine); margin-top: 6px;" class="tnum" id="bal-ending">0 RWF</div>
+              <small style="color: var(--muted); font-size: 11.5px; margin-top: 4px; display: block;" id="bal-net-change">Net: 0 RWF</small>
+            </div>
+          </div>
+
+          <!-- Midnight 00:00 Snapshot Status & Opening Balance Override -->
+          <div class="card" style="margin-bottom: 20px;">
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;">
+              <div>
+                <h3 class="card__title" style="margin-bottom: 2px;" data-i18n="titleMidnightTracker">00:00 Local-Time Snapshot Tracker</h3>
+                <p class="card__sub" id="bal-snapshot-status">Automatically records every day at 00:00 local time.</p>
+              </div>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                <input type="number" id="input-bal-momo-init" class="ctl" placeholder="MoMo Opening (RWF)" style="width: 155px; height: 34px; font-size: 12.5px;" />
+                <input type="number" id="input-bal-bk-init" class="ctl" placeholder="BK Opening (RWF)" style="width: 155px; height: 34px; font-size: 12.5px;" />
+                <button type="button" class="btn btn--ink btn--sm" id="btn-bal-save-init" data-i18n="btnSaveOpeningBal">Save Opening</button>
+                <button type="button" class="btn btn--ghost btn--sm" id="btn-bal-record-now" data-i18n="btnRecordSnapshotNow">Record 00:00 Now</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Balance Ledger Breakdown Table -->
+          <div class="card">
+            <div class="card__head" style="margin-bottom: 10px;">
+              <div>
+                <h3 class="card__title" id="bal-breakdown-title" data-i18n="titleBalanceBreakdown">Daily Balance Progression</h3>
+                <p class="card__sub" id="bal-breakdown-sub">Click any row to drill down to that day.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr id="bal-table-head">
+                    <th>Date</th>
+                    <th>Start (00:00)</th>
+                    <th>Gained</th>
+                    <th>Spent</th>
+                    <th>Balance Left</th>
+                    <th>Source</th>
+                  </tr>
+                </thead>
+                <tbody id="bal-breakdown-body"></tbody>
+              </table>
             </div>
           </div>
         </section>

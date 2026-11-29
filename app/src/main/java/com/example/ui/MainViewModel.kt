@@ -38,6 +38,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val allNotifications: StateFlow<List<AppNotificationEntity>>
     val categories: StateFlow<List<CategoryEntity>>
     val userProfile: StateFlow<UserProfileEntity?>
+    val balanceSnapshots: StateFlow<List<com.example.data.BalanceSnapshotEntity>>
 
     val isScamFilteringEnabled: MutableStateFlow<Boolean> = MutableStateFlow(
         com.example.detector.TrustedSenderManager.isScamFilteringEnabled(application)
@@ -60,6 +61,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearDeepLink() {
         _deepLinkEvent.value = null
+    }
+
+    fun recordMidnightSnapshotNow(force: Boolean = true, sourceLabel: String = "00:00 Manual") {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.data.BalanceLedgerHelper.ensureTodaySnapshot(getApplication(), force, sourceLabel)
+        }
+    }
+
+    fun saveOpeningBalanceAndSnapshot(momoInit: Double, bkInit: Double) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.data.BalanceLedgerHelper.saveConfig(getApplication(), momoInit, bkInit)
+            com.example.data.BalanceLedgerHelper.ensureTodaySnapshot(getApplication(), true, "Manual Init")
+        }
     }
 
     init {
@@ -91,6 +105,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         categories = repository.allCategories.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            emptyList()
+        )
+
+        balanceSnapshots = repository.allBalanceSnapshots.stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5000),
             emptyList()

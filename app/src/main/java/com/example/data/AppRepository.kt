@@ -10,6 +10,7 @@ class AppRepository(private val database: AppDatabase) {
     val allNotifications: Flow<List<AppNotificationEntity>> = database.notificationDao().getAllNotifications()
     val allCategories: Flow<List<CategoryEntity>> = database.categoryDao().getAllCategories()
     val userProfile: Flow<UserProfileEntity?> = database.userProfileDao().getUserProfile()
+    val allBalanceSnapshots: Flow<List<BalanceSnapshotEntity>> = database.balanceSnapshotDao().getAllSnapshots()
 
     suspend fun getTransactionById(id: Long): TransactionEntity? {
         return database.transactionDao().getTransactionById(id)

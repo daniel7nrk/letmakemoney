@@ -19,6 +19,7 @@ const I18N = {
     navLoans: "Loans",
     navNotifications: "Notification",
     navAnalytics: "Analytics",
+    navBalance: "Balance",
     navCategory: "Category",
     navFamily: "Family",
     navSettings: "Settings",
@@ -28,6 +29,7 @@ const I18N = {
     tabLoans: "Loans",
     tabNotifications: "Notifications",
     tabAnalytics: "Analytics",
+    tabBalance: "Balance",
     tabCategory: "Category",
     tabFamily: "Family",
     tabSettings: "Settings",
@@ -165,6 +167,7 @@ const I18N = {
     navLoans: "Prêts",
     navNotifications: "Notifications",
     navAnalytics: "Analyses",
+    navBalance: "Solde",
     navCategory: "Catégories",
     navFamily: "Famille",
     navSettings: "Paramètres",
@@ -174,6 +177,7 @@ const I18N = {
     tabLoans: "Prêts",
     tabNotifications: "Notifications",
     tabAnalytics: "Analyses",
+    tabBalance: "Solde",
     tabCategory: "Catégories",
     tabFamily: "Famille",
     tabSettings: "Paramètres",
@@ -334,6 +338,11 @@ class App {
     this.reportSelectedDate = new Date();
     this.reportMonthFrom = 0;
     this.reportMonthTo = 11;
+    this.balanceWallet = 'COMBINED'; // COMBINED | MOMO | BK
+    this.balancePeriod = 'month';    // day | week | month | year
+    this.balanceSelectedDate = new Date();
+    this.balanceSnapshots = this.loadBalanceSnapshots();
+    this.balanceConfig = this.loadBalanceConfig();
     this.storage = storage;
     this.supabase = getSupabase();
   }
@@ -363,7 +372,9 @@ class App {
     this.applyLanguage();
     this.setupThemeToggle();
 
-    // 6. Initial Render
+    // 6. Initial Render & 00:00 Local-Time Balance Snapshots
+    this.ensureTodayBalanceSnapshot();
+    this.scheduleMidnightBalanceSnapshot();
     this.handleRoute();
     window.addEventListener('hashchange', () => this.handleRoute());
 
@@ -697,6 +708,9 @@ class App {
         break;
       case 'analytics':
         this.renderAnalytics();
+        break;
+      case 'balance':
+        this.renderBalance();
         break;
       case 'category':
         this.renderCategories();
@@ -1676,6 +1690,390 @@ class App {
   }
 
   // ==========================================
+  // VIEW RENDERING: 5B. BALANCE & 00:00 LEDGER
+  // ==========================================
+  loadBalanceSnapshots() {
+    try {
+      const raw = localStorage.getItem('rapport:balanceSnapshots');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveBalanceSnapshots() {
+    try {
+      localStorage.setItem('rapport:balanceSnapshots', JSON.stringify(this.balanceSnapshots || {}));
+    } catch {}
+  }
+
+  loadBalanceConfig() {
+    try {
+      const raw = localStorage.getItem('rapport:balanceConfig');
+      return raw ? JSON.parse(raw) : { momoInit: 0, bkInit: 0, hasManualInit: false };
+    } catch {
+      return { momoInit: 0, bkInit: 0, hasManualInit: false };
+    }
+  }
+
+  saveBalanceConfig() {
+    try {
+      localStorage.setItem('rapport:balanceConfig', JSON.stringify(this.balanceConfig || {}));
+    } catch {}
+  }
+
+  getTxWallet(t) {
+    if (!t) return 'MOMO';
+    const src = (t.source || '').toUpperCase();
+    const merch = (t.merchant || '').toLowerCase();
+    const method = (t.paymentMethod || '').toLowerCase();
+    if (src === 'BK' || merch.includes('bk') || method.includes('bk') || method.includes('bank of kigali')) {
+      return 'BK';
+    }
+    return 'MOMO';
+  }
+
+  extractBalanceFromText(text) {
+    if (!text) return null;
+    const m = String(text).match(/(?:new\s*balance|avl\s*bal(?:ance)?|balance|bal)\s*[:=]?\s*([0-9][0-9,\s.]*)\s*(?:rwf|ugx|kes|tzs|cdf)?/i);
+    if (!m || !m[1]) return null;
+    const cleaned = m[1].replace(/[,\s]/g, '');
+    const val = parseFloat(cleaned);
+    return Number.isFinite(val) ? val : null;
+  }
+
+  getWalletNetDelta(t) {
+    const amt = Math.abs(Number(t.amount)) || 0;
+    const fee = Math.abs(Number(t.fee)) || 0;
+    return this.isInflowTx(t) ? amt : -(amt + fee);
+  }
+
+  /**
+   * Computes the wallet balance at a specific local epoch timestamp `cutoffMs`
+   * using: (1) recorded 00:00 snapshot if cutoff is midnight of that day,
+   * (2) latest SMS Balance: at/before cutoffMs + subsequent deltas, or
+   * (3) manual opening balance + all deltas up to cutoffMs.
+   */
+  getWalletBalanceAt(wallet, cutoffMs, isMidnightStart = false) {
+    const dayKey = this.formatLocalDateInput(new Date(cutoffMs));
+    if (isMidnightStart && this.balanceSnapshots[dayKey]) {
+      const snap = this.balanceSnapshots[dayKey];
+      if (wallet === 'MOMO' && typeof snap.momo === 'number') return { value: snap.momo, source: snap.source || '00:00 Auto' };
+      if (wallet === 'BK' && typeof snap.bk === 'number') return { value: snap.bk, source: snap.source || '00:00 Auto' };
+    }
+
+    const walletTxs = this.transactions
+      .filter(t => this.getTxWallet(t) === wallet)
+      .slice()
+      .sort((a, b) => (Number(a.dateEpochMillis) || 0) - (Number(b.dateEpochMillis) || 0));
+
+    // Find latest SMS balance anchor at or before cutoffMs
+    let anchorBal = null;
+    let anchorMs = -Infinity;
+    for (const t of walletTxs) {
+      const ms = Number(t.dateEpochMillis) || 0;
+      if (ms > cutoffMs) break;
+      const parsedBal = this.extractBalanceFromText(`${t.description || ''} ${t.notes || ''}`);
+      if (parsedBal !== null) {
+        anchorBal = parsedBal;
+        anchorMs = ms;
+      }
+    }
+
+    if (anchorBal !== null) {
+      let bal = anchorBal;
+      for (const t of walletTxs) {
+        const ms = Number(t.dateEpochMillis) || 0;
+        if (ms > anchorMs && ms <= cutoffMs) {
+          bal += this.getWalletNetDelta(t);
+        }
+      }
+      return { value: bal, source: 'SMS / Calc' };
+    }
+
+    // Fallback: manual opening balance + deltas up to cutoffMs
+    const initVal = wallet === 'BK' ? (Number(this.balanceConfig?.bkInit) || 0) : (Number(this.balanceConfig?.momoInit) || 0);
+    let bal = initVal;
+    for (const t of walletTxs) {
+      const ms = Number(t.dateEpochMillis) || 0;
+      if (ms <= cutoffMs) {
+        bal += this.getWalletNetDelta(t);
+      }
+    }
+    return { value: bal, source: this.balanceConfig?.hasManualInit ? 'Manual Init' : 'Calculated' };
+  }
+
+  ensureTodayBalanceSnapshot(force = false, sourceLabel = '00:00 Auto') {
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const todayKey = this.formatLocalDateInput(todayStart);
+
+    if (force || !this.balanceSnapshots[todayKey]) {
+      const momoRes = this.getWalletBalanceAt('MOMO', todayStart.getTime(), false);
+      const bkRes = this.getWalletBalanceAt('BK', todayStart.getTime(), false);
+      this.balanceSnapshots[todayKey] = {
+        dateKey: todayKey,
+        momo: momoRes.value,
+        bk: bkRes.value,
+        combined: momoRes.value + bkRes.value,
+        recordedAt: Date.now(),
+        source: sourceLabel
+      };
+      this.saveBalanceSnapshots();
+    }
+  }
+
+  scheduleMidnightBalanceSnapshot() {
+    if (this._midnightTimer) clearTimeout(this._midnightTimer);
+    const now = new Date();
+    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1, 0);
+    const delayMs = Math.max(1000, nextMidnight.getTime() - now.getTime());
+    this._midnightTimer = setTimeout(() => {
+      this.ensureTodayBalanceSnapshot(true, '00:00 Auto');
+      const currentHash = (window.location.hash || '').replace(/^#\/?/, '').trim();
+      if (currentHash === 'balance') this.renderBalance();
+      this.scheduleMidnightBalanceSnapshot();
+    }, delayMs);
+  }
+
+  getBalancePeriodBounds() {
+    const ref = this.balanceSelectedDate instanceof Date && !Number.isNaN(this.balanceSelectedDate.getTime())
+      ? this.balanceSelectedDate
+      : new Date();
+    const y = ref.getFullYear();
+    const m = ref.getMonth();
+    const d = ref.getDate();
+
+    if (this.balancePeriod === 'day') {
+      return {
+        start: new Date(y, m, d, 0, 0, 0, 0),
+        end: new Date(y, m, d, 23, 59, 59, 999)
+      };
+    }
+    if (this.balancePeriod === 'week') {
+      const mondayOffset = (ref.getDay() + 6) % 7;
+      const start = new Date(y, m, d - mondayOffset, 0, 0, 0, 0);
+      const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6, 23, 59, 59, 999);
+      return { start, end };
+    }
+    if (this.balancePeriod === 'year') {
+      return {
+        start: new Date(y, 0, 1, 0, 0, 0, 0),
+        end: new Date(y, 11, 31, 23, 59, 59, 999)
+      };
+    }
+    // Month: starts on the 1st at 00:00
+    return {
+      start: new Date(y, m, 1, 0, 0, 0, 0),
+      end: new Date(y, m + 1, 0, 23, 59, 59, 999)
+    };
+  }
+
+  renderBalance() {
+    this.ensureTodayBalanceSnapshot(false, '00:00 Auto');
+    const curr = this.selectedCountry.currencyCode;
+    const { start, end } = this.getBalancePeriodBounds();
+    const startMs = start.getTime();
+    const endMs = Math.min(end.getTime(), Date.now());
+
+    // Sync wallet & period pills
+    document.querySelectorAll('#balance-wallet-pills .filter-pill').forEach(p => {
+      p.classList.toggle('is-active', p.dataset.wallet === this.balanceWallet);
+    });
+    document.querySelectorAll('#balance-period-pills .filter-pill').forEach(p => {
+      p.classList.toggle('is-active', p.dataset.period === this.balancePeriod);
+    });
+
+    const lblEl = document.getElementById('balance-period-label');
+    const dayPicker = document.getElementById('balance-day-picker');
+    if (dayPicker) {
+      dayPicker.style.display = this.balancePeriod === 'day' ? 'inline-block' : 'none';
+      dayPicker.value = this.formatLocalDateInput(start);
+    }
+    if (lblEl) {
+      lblEl.style.display = this.balancePeriod === 'day' ? 'none' : 'inline-block';
+      if (this.balancePeriod === 'week') {
+        lblEl.textContent = `${start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${end.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+      } else if (this.balancePeriod === 'year') {
+        lblEl.textContent = `${start.getFullYear()}`;
+      } else {
+        lblEl.textContent = start.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+      }
+    }
+
+    const walletFilter = (t) => this.balanceWallet === 'COMBINED' || this.getTxWallet(t) === this.balanceWallet;
+    const periodTxs = this.transactions
+      .filter(t => {
+        const ms = Number(t.dateEpochMillis) || 0;
+        return ms >= startMs && ms <= end.getTime() && walletFilter(t);
+      })
+      .sort((a, b) => (Number(a.dateEpochMillis) || 0) - (Number(b.dateEpochMillis) || 0));
+
+    let gained = 0;
+    let gainedCount = 0;
+    let spent = 0;
+    let spentCount = 0;
+    periodTxs.forEach(t => {
+      const amt = Math.abs(Number(t.amount)) || 0;
+      const fee = Math.abs(Number(t.fee)) || 0;
+      if (this.isInflowTx(t)) {
+        gained += amt;
+        gainedCount++;
+      } else {
+        spent += amt + fee;
+        spentCount++;
+      }
+    });
+
+    const getCompositeBalance = (ms, isStart) => {
+      if (this.balanceWallet === 'MOMO') return this.getWalletBalanceAt('MOMO', ms, isStart);
+      if (this.balanceWallet === 'BK') return this.getWalletBalanceAt('BK', ms, isStart);
+      const m = this.getWalletBalanceAt('MOMO', ms, isStart);
+      const b = this.getWalletBalanceAt('BK', ms, isStart);
+      return { value: m.value + b.value, source: m.source === b.source ? m.source : `${m.source} / ${b.source}` };
+    };
+
+    const startRes = getCompositeBalance(startMs, true);
+    const endRes = getCompositeBalance(endMs >= startMs ? endMs : end.getTime(), false);
+    const netDelta = gained - spent;
+
+    const elStart = document.getElementById('bal-starting');
+    const elStartSub = document.getElementById('bal-starting-sub');
+    const elGain = document.getElementById('bal-gained');
+    const elGainSub = document.getElementById('bal-gained-sub');
+    const elSpent = document.getElementById('bal-spent');
+    const elSpentSub = document.getElementById('bal-spent-sub');
+    const elEnd = document.getElementById('bal-ending');
+    const elNet = document.getElementById('bal-net-change');
+
+    if (elStart) elStart.textContent = `${startRes.value.toLocaleString()} ${curr}`;
+    if (elStartSub) elStartSub.textContent = `00:00 (${start.toLocaleDateString()}) • ${startRes.source}`;
+    if (elGain) elGain.textContent = `+${gained.toLocaleString()} ${curr}`;
+    if (elGainSub) elGainSub.textContent = `${gainedCount} inflow(s)`;
+    if (elSpent) elSpent.textContent = `-${spent.toLocaleString()} ${curr}`;
+    if (elSpentSub) elSpentSub.textContent = `${spentCount} outflow(s) incl. fees`;
+    if (elEnd) elEnd.textContent = `${endRes.value.toLocaleString()} ${curr}`;
+    if (elNet) {
+      const sign = netDelta >= 0 ? '+' : '-';
+      elNet.textContent = `Net: ${sign}${Math.abs(netDelta).toLocaleString()} ${curr}`;
+      elNet.style.color = netDelta >= 0 ? 'var(--good)' : 'var(--bad)';
+    }
+
+    // Populate manual opening inputs & snapshot status
+    const inpMomo = document.getElementById('input-bal-momo-init');
+    const inpBk = document.getElementById('input-bal-bk-init');
+    if (inpMomo && !inpMomo.value && this.balanceConfig?.momoInit) inpMomo.value = this.balanceConfig.momoInit;
+    if (inpBk && !inpBk.value && this.balanceConfig?.bkInit) inpBk.value = this.balanceConfig.bkInit;
+
+    const statusEl = document.getElementById('bal-snapshot-status');
+    const todayKey = this.formatLocalDateInput(new Date());
+    const todaySnap = this.balanceSnapshots[todayKey];
+    if (statusEl) {
+      statusEl.textContent = todaySnap
+        ? `Today's 00:00 snapshot (${todayKey}): ${(todaySnap.combined || 0).toLocaleString()} ${curr} • Recorded ${new Date(todaySnap.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (${todaySnap.source})`
+        : `Automatically records every day at 00:00 local time.`;
+    }
+
+    // Breakdown table
+    const tbody = document.getElementById('bal-breakdown-body');
+    const thead = document.getElementById('bal-table-head');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+
+    if (this.balancePeriod === 'day') {
+      if (thead) {
+        thead.innerHTML = `<th>Time</th><th>Merchant / Description</th><th>Wallet</th><th>Change</th><th>Balance After</th><th>Category</th>`;
+      }
+      if (periodTxs.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px;">No transactions on ${start.toLocaleDateString()}. Opening at 00:00: ${startRes.value.toLocaleString()} ${curr}</td></tr>`;
+        return;
+      }
+      let running = startRes.value;
+      periodTxs.forEach(t => {
+        const delta = this.getWalletNetDelta(t);
+        const smsBal = this.balanceWallet === 'COMBINED' ? null : this.extractBalanceFromText(`${t.description || ''} ${t.notes || ''}`);
+        running = smsBal !== null ? smsBal : (running + delta);
+        const tr = document.createElement('tr');
+        tr.style.cursor = 'pointer';
+        const timeStr = new Date(Number(t.dateEpochMillis) || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const sign = delta >= 0 ? '+' : '-';
+        tr.innerHTML = `
+          <td style="color:var(--muted);font-size:12.5px;">${timeStr}</td>
+          <td><strong>${t.merchant || t.description || 'Transaction'}</strong></td>
+          <td><span class="badge badge--ghost">${this.getTxWallet(t)}</span></td>
+          <td class="tnum" style="color:${delta >= 0 ? 'var(--good)' : 'var(--bad)'};font-weight:700;">${sign}${Math.abs(delta).toLocaleString()} ${curr}</td>
+          <td class="tnum" style="font-weight:700;">${running.toLocaleString()} ${curr}</td>
+          <td><span class="badge badge--ghost">${t.category || 'Uncategorized'}</span></td>
+        `;
+        tr.addEventListener('click', () => this.openEditTxModal(t));
+        tbody.appendChild(tr);
+      });
+      return;
+    }
+
+    if (thead) {
+      thead.innerHTML = `<th>Date</th><th>Start (00:00)</th><th>Gained</th><th>Spent</th><th>Balance Left</th><th>Source</th>`;
+    }
+
+    const buckets = [];
+    if (this.balancePeriod === 'year') {
+      for (let mIdx = 0; mIdx < 12; mIdx++) {
+        const bStart = new Date(start.getFullYear(), mIdx, 1, 0, 0, 0, 0);
+        const bEnd = new Date(start.getFullYear(), mIdx + 1, 0, 23, 59, 59, 999);
+        buckets.push({ label: bStart.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), bStart, bEnd, nextMode: 'month' });
+      }
+    } else {
+      const cur = new Date(start.getFullYear(), start.getMonth(), start.getDate(), 0, 0, 0, 0);
+      while (cur.getTime() <= end.getTime()) {
+        const bStart = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate(), 0, 0, 0, 0);
+        const bEnd = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate(), 23, 59, 59, 999);
+        buckets.push({
+          label: bStart.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
+          bStart,
+          bEnd,
+          nextMode: 'day'
+        });
+        cur.setDate(cur.getDate() + 1);
+      }
+    }
+
+    buckets.forEach(b => {
+      const bStartMs = b.bStart.getTime();
+      const bEndMs = Math.min(b.bEnd.getTime(), Date.now());
+      const bTxs = periodTxs.filter(t => {
+        const ms = Number(t.dateEpochMillis) || 0;
+        return ms >= bStartMs && ms <= b.bEnd.getTime();
+      });
+      let bGain = 0;
+      let bSpend = 0;
+      bTxs.forEach(t => {
+        const amt = Math.abs(Number(t.amount)) || 0;
+        const fee = Math.abs(Number(t.fee)) || 0;
+        if (this.isInflowTx(t)) bGain += amt;
+        else bSpend += amt + fee;
+      });
+      const bOpen = getCompositeBalance(bStartMs, true);
+      const bClose = bEndMs >= bStartMs ? getCompositeBalance(bEndMs, false) : bOpen;
+      const tr = document.createElement('tr');
+      tr.style.cursor = 'pointer';
+      tr.innerHTML = `
+        <td><strong>${b.label}</strong></td>
+        <td class="tnum">${bOpen.value.toLocaleString()} ${curr}</td>
+        <td class="tnum" style="color:var(--good);">+${bGain.toLocaleString()} ${curr}</td>
+        <td class="tnum" style="color:var(--bad);">-${bSpend.toLocaleString()} ${curr}</td>
+        <td class="tnum" style="font-weight:700;color:var(--pine);">${bClose.value.toLocaleString()} ${curr}</td>
+        <td><span class="badge badge--ghost">${bOpen.source}</span></td>
+      `;
+      tr.addEventListener('click', () => {
+        this.balanceSelectedDate = new Date(b.bStart.getTime());
+        this.balancePeriod = b.nextMode;
+        this.renderBalance();
+      });
+      tbody.appendChild(tr);
+    });
+  }
+
+  // ==========================================
   // VIEW RENDERING: 6. CATEGORIES
   // ==========================================
   renderCategories() {
@@ -2315,6 +2713,75 @@ class App {
         this.reportSelectedDate = new Date(yy, mm - 1, dd);
         this.renderAnalytics();
       }
+    });
+
+    // Balance wallet, period, navigation, and 00:00 snapshot controls
+    document.querySelectorAll('#balance-wallet-pills .filter-pill').forEach(pill => {
+      pill.addEventListener('click', () => {
+        this.balanceWallet = pill.dataset.wallet || 'COMBINED';
+        this.renderBalance();
+      });
+    });
+
+    document.querySelectorAll('#balance-period-pills .filter-pill').forEach(pill => {
+      pill.addEventListener('click', () => {
+        this.balancePeriod = pill.dataset.period || 'month';
+        this.renderBalance();
+      });
+    });
+
+    const btnBalPrev = document.getElementById('btn-bal-prev');
+    if (btnBalPrev) btnBalPrev.addEventListener('click', () => {
+      const d = new Date(this.balanceSelectedDate);
+      if (this.balancePeriod === 'day') d.setDate(d.getDate() - 1);
+      else if (this.balancePeriod === 'week') d.setDate(d.getDate() - 7);
+      else if (this.balancePeriod === 'year') d.setFullYear(d.getFullYear() - 1);
+      else d.setMonth(d.getMonth() - 1, 1);
+      this.balanceSelectedDate = d;
+      this.renderBalance();
+    });
+
+    const btnBalNext = document.getElementById('btn-bal-next');
+    if (btnBalNext) btnBalNext.addEventListener('click', () => {
+      const d = new Date(this.balanceSelectedDate);
+      if (this.balancePeriod === 'day') d.setDate(d.getDate() + 1);
+      else if (this.balancePeriod === 'week') d.setDate(d.getDate() + 7);
+      else if (this.balancePeriod === 'year') d.setFullYear(d.getFullYear() + 1);
+      else d.setMonth(d.getMonth() + 1, 1);
+      this.balanceSelectedDate = d;
+      this.renderBalance();
+    });
+
+    const btnBalCurrent = document.getElementById('btn-bal-current');
+    if (btnBalCurrent) btnBalCurrent.addEventListener('click', () => {
+      this.balanceSelectedDate = new Date();
+      this.renderBalance();
+    });
+
+    const balDayPicker = document.getElementById('balance-day-picker');
+    if (balDayPicker) balDayPicker.addEventListener('change', (e) => {
+      const val = e.target.value;
+      if (val && /^\d{4}-\d{2}-\d{2}$/.test(val)) {
+        const [yy, mm, dd] = val.split('-').map(Number);
+        this.balanceSelectedDate = new Date(yy, mm - 1, dd);
+        this.renderBalance();
+      }
+    });
+
+    const btnBalSaveInit = document.getElementById('btn-bal-save-init');
+    if (btnBalSaveInit) btnBalSaveInit.addEventListener('click', () => {
+      const momoVal = parseFloat(document.getElementById('input-bal-momo-init')?.value || '0') || 0;
+      const bkVal = parseFloat(document.getElementById('input-bal-bk-init')?.value || '0') || 0;
+      this.balanceConfig = { momoInit: momoVal, bkInit: bkVal, hasManualInit: true };
+      this.saveBalanceConfig();
+      this.ensureTodayBalanceSnapshot(true, 'Manual Init');
+      this.renderBalance();
+    });
+
+    const btnBalRecordNow = document.getElementById('btn-bal-record-now');
+    if (btnBalRecordNow) btnBalRecordNow.addEventListener('click', () => {
+      this.ensureTodayBalanceSnapshot(true, '00:00 Manual');
+      this.renderBalance();
     });
   }
 

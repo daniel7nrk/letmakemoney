@@ -6,6 +6,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Home
@@ -43,6 +44,7 @@ sealed class Screen(val route: String, val title: String, val icon: androidx.com
     object Home : Screen("home", "Home", Icons.Default.Home)
     object Transactions : Screen("transactions", "Transactions", Icons.AutoMirrored.Filled.ReceiptLong)
     object Reports : Screen("reports", "Reports", Icons.Default.BarChart)
+    object Balance : Screen("balance", "Balance", Icons.Default.AccountBalanceWallet)
     object Profile : Screen("profile", "Profile", Icons.Default.Person)
     object PendingReview : Screen("pending_review", "Pending Review")
     object TransactionDetail : Screen("transaction_detail/{id}", "Detail") {
@@ -66,6 +68,7 @@ fun AppNavigation(
     val scamAlerts by viewModel.activeScamAlerts.collectAsState()
     val allNotifications by viewModel.allNotifications.collectAsState()
     val categories by viewModel.categories.collectAsState()
+    val balanceSnapshots by viewModel.balanceSnapshots.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
     val selectedCountry by viewModel.selectedCountry.collectAsState()
     val selectedLanguage by viewModel.selectedLanguage.collectAsState()
@@ -163,6 +166,7 @@ fun AppNavigation(
         Screen.Home.route,
         Screen.Transactions.route,
         Screen.Reports.route,
+        Screen.Balance.route,
         Screen.Profile.route
     )
 
@@ -278,6 +282,27 @@ fun AppNavigation(
                             },
                             icon = { Icon(Icons.Default.BarChart, contentDescription = "Reports") },
                             label = { Text(strings.navReports, maxLines = 1, fontSize = 11.sp, fontWeight = if (currentRoute == Screen.Reports.route) FontWeight.Bold else FontWeight.Normal) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = RapportButter,
+                                selectedTextColor = RapportButter,
+                                unselectedIconColor = RapportOnDockLight.copy(alpha = 0.65f),
+                                unselectedTextColor = RapportOnDockLight.copy(alpha = 0.65f),
+                                indicatorColor = Color(0x22F2C94C)
+                            )
+                        )
+
+                        // 5. Balance (00:00 Local Ledger)
+                        NavigationBarItem(
+                            selected = currentRoute == Screen.Balance.route,
+                            onClick = {
+                                navController.navigate(Screen.Balance.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = "Balance") },
+                            label = { Text("Balance", maxLines = 1, fontSize = 11.sp, fontWeight = if (currentRoute == Screen.Balance.route) FontWeight.Bold else FontWeight.Normal) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = RapportButter,
                                 selectedTextColor = RapportButter,
@@ -502,6 +527,23 @@ fun AppNavigation(
                         }
                     },
                     onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Screen.Balance.route) {
+                BalancePageScreen(
+                    transactions = allTransactions,
+                    snapshots = balanceSnapshots,
+                    selectedCountry = selectedCountry,
+                    onSaveOpeningBalances = { momo, bk ->
+                        viewModel.saveOpeningBalanceAndSnapshot(momo, bk)
+                    },
+                    onRecordSnapshotNow = {
+                        viewModel.recordMidnightSnapshotNow(true, "00:00 Manual")
+                    },
+                    onTransactionClick = { id ->
+                        navController.navigate(Screen.TransactionDetail.createRoute(id))
+                    }
                 )
             }
 
