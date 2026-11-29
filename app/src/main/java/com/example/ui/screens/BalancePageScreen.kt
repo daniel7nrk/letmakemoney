@@ -114,9 +114,10 @@ fun BalancePageScreen(
         selectedWallet == "COMBINED" || BalanceLedgerHelper.getTxWallet(tx) == selectedWallet
     }
 
-    val periodTxs = remember(transactions, selectedWallet, periodStartMs, periodEndMs) {
+    val effectivePeriodStartMs = maxOf(periodStartMs, config.trackingStartMs)
+    val periodTxs = remember(transactions, selectedWallet, effectivePeriodStartMs, periodEndMs) {
         transactions
-            .filter { it.dateEpochMillis in periodStartMs..periodEndMs && walletMatches(it) }
+            .filter { it.dateEpochMillis in effectivePeriodStartMs..periodEndMs && walletMatches(it) }
             .sortedBy { it.dateEpochMillis }
     }
 

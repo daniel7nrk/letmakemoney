@@ -12,11 +12,13 @@ object BalanceLedgerHelper {
     private const val KEY_MOMO_INIT = "momo_init"
     private const val KEY_BK_INIT = "bk_init"
     private const val KEY_HAS_MANUAL_INIT = "has_manual_init"
+    private const val KEY_TRACKING_START_MS = "tracking_start_ms"
 
     data class BalanceConfig(
         val momoInit: Double = 0.0,
         val bkInit: Double = 0.0,
-        val hasManualInit: Boolean = false
+        val hasManualInit: Boolean = false,
+        val trackingStartMs: Long = 0L
     )
 
     data class BalanceResult(
@@ -24,21 +26,38 @@ object BalanceLedgerHelper {
         val source: String
     )
 
+    fun todayMidnightMillis(): Long {
+        return Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
     fun getConfig(context: Context): BalanceConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        var trackingStart = prefs.getLong(KEY_TRACKING_START_MS, 0L)
+        if (trackingStart == 0L) {
+            trackingStart = todayMidnightMillis()
+            prefs.edit().putLong(KEY_TRACKING_START_MS, trackingStart).apply()
+        }
         return BalanceConfig(
             momoInit = java.lang.Double.longBitsToDouble(prefs.getLong(KEY_MOMO_INIT, java.lang.Double.doubleToRawLongBits(0.0))),
             bkInit = java.lang.Double.longBitsToDouble(prefs.getLong(KEY_BK_INIT, java.lang.Double.doubleToRawLongBits(0.0))),
-            hasManualInit = prefs.getBoolean(KEY_HAS_MANUAL_INIT, false)
+            hasManualInit = prefs.getBoolean(KEY_HAS_MANUAL_INIT, false),
+            trackingStartMs = trackingStart
         )
     }
 
     fun saveConfig(context: Context, momoInit: Double, bkInit: Double) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existingStart = prefs.getLong(KEY_TRACKING_START_MS, 0L).let { if (it == 0L) todayMidnightMillis() else it }
         prefs.edit()
             .putLong(KEY_MOMO_INIT, java.lang.Double.doubleToRawLongBits(momoInit))
             .putLong(KEY_BK_INIT, java.lang.Double.doubleToRawLongBits(bkInit))
             .putBoolean(KEY_HAS_MANUAL_INIT, true)
+            .putLong(KEY_TRACKING_START_MS, existingStart)
             .apply()
     }
 
@@ -104,14 +123,17 @@ object BalanceLedgerHelper {
             }
         }
 
-        val walletTxs = transactions
-            .filter { getTxWallet(it) == wallet }
+        if (cutoffMs < config.trackingStartMs) {
+            return BalanceResult(0.0, "Pre-tracking")
+        }
+
+        val newTxs = transactions
+            .filter { getTxWallet(it) == wallet && it.dateEpochMillis in config.trackingStartMs..cutoffMs }
             .sortedBy { it.dateEpochMillis }
 
         var anchorBal: Double? = null
         var anchorMs = Long.MIN_VALUE
-        for (tx in walletTxs) {
-            if (tx.dateEpochMillis > cutoffMs) break
+        for (tx in newTxs) {
             val parsed = extractBalanceFromText("${tx.description} ${tx.notes}")
             if (parsed != null) {
                 anchorBal = parsed
@@ -121,8 +143,8 @@ object BalanceLedgerHelper {
 
         if (anchorBal != null) {
             var bal = anchorBal
-            for (tx in walletTxs) {
-                if (tx.dateEpochMillis in (anchorMs + 1)..cutoffMs) {
+            for (tx in newTxs) {
+                if (tx.dateEpochMillis > anchorMs) {
                     bal += getWalletNetDelta(tx)
                 }
             }
@@ -131,12 +153,10 @@ object BalanceLedgerHelper {
 
         val initVal = if (wallet == "BK") config.bkInit else config.momoInit
         var bal = initVal
-        for (tx in walletTxs) {
-            if (tx.dateEpochMillis <= cutoffMs) {
-                bal += getWalletNetDelta(tx)
-            }
+        for (tx in newTxs) {
+            bal += getWalletNetDelta(tx)
         }
-        return BalanceResult(bal, if (config.hasManualInit) "Manual Init" else "Calculated")
+        return BalanceResult(bal, if (config.hasManualInit) "Manual Init" else "00:00 Auto")
     }
 
     suspend fun ensureTodaySnapshot(
@@ -145,21 +165,16 @@ object BalanceLedgerHelper {
         sourceLabel: String = "00:00 Auto"
     ) {
         val db = AppDatabase.getDatabase(context)
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val todayStartMs = cal.timeInMillis
+        val todayStartMs = todayMidnightMillis()
         val todayKey = formatLocalDateKey(todayStartMs)
 
+        val config = getConfig(context)
         val existing = db.balanceSnapshotDao().getSnapshotByDateKey(todayKey)
-        if (!force && existing != null) return
+        val hasStaleNegativeAuto = existing != null && existing.source == "00:00 Auto" && !config.hasManualInit && existing.combinedBalance < 0.0
+        if (!force && existing != null && !hasStaleNegativeAuto) return
 
         val transactions = db.transactionDao().getAllTransactionsList()
         val snapshots = db.balanceSnapshotDao().getAllSnapshotsList().associateBy { it.dateKey }
-        val config = getConfig(context)
 
         val momo = getWalletBalanceAt("MOMO", todayStartMs, false, transactions, snapshots, config).value
         val bk = getWalletBalanceAt("BK", todayStartMs, false, transactions, snapshots, config).value

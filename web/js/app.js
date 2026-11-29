@@ -1708,11 +1708,23 @@ class App {
   }
 
   loadBalanceConfig() {
+    const now = new Date();
+    const todayMidnightMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
     try {
       const raw = localStorage.getItem('rapport:balanceConfig');
-      return raw ? JSON.parse(raw) : { momoInit: 0, bkInit: 0, hasManualInit: false };
+      const parsed = raw ? JSON.parse(raw) : {};
+      const cfg = {
+        momoInit: Number(parsed.momoInit) || 0,
+        bkInit: Number(parsed.bkInit) || 0,
+        hasManualInit: Boolean(parsed.hasManualInit),
+        trackingStartMs: Number(parsed.trackingStartMs) || todayMidnightMs
+      };
+      if (!parsed.trackingStartMs) {
+        localStorage.setItem('rapport:balanceConfig', JSON.stringify(cfg));
+      }
+      return cfg;
     } catch {
-      return { momoInit: 0, bkInit: 0, hasManualInit: false };
+      return { momoInit: 0, bkInit: 0, hasManualInit: false, trackingStartMs: todayMidnightMs };
     }
   }
 
@@ -1749,10 +1761,8 @@ class App {
   }
 
   /**
-   * Computes the wallet balance at a specific local epoch timestamp `cutoffMs`
-   * using: (1) recorded 00:00 snapshot if cutoff is midnight of that day,
-   * (2) latest SMS Balance: at/before cutoffMs + subsequent deltas, or
-   * (3) manual opening balance + all deltas up to cutoffMs.
+   * Forward-only balance calculation starting from `trackingStartMs` (00:00 local time):
+   * Ignores pre-tracking historical transactions so past data never produces negative balances.
    */
   getWalletBalanceAt(wallet, cutoffMs, isMidnightStart = false) {
     const dayKey = this.formatLocalDateInput(new Date(cutoffMs));
@@ -1762,17 +1772,24 @@ class App {
       if (wallet === 'BK' && typeof snap.bk === 'number') return { value: snap.bk, source: snap.source || '00:00 Auto' };
     }
 
-    const walletTxs = this.transactions
-      .filter(t => this.getTxWallet(t) === wallet)
+    const trackingStartMs = Number(this.balanceConfig?.trackingStartMs) || 0;
+    if (cutoffMs < trackingStartMs) {
+      return { value: 0, source: 'Pre-tracking' };
+    }
+
+    const newTxs = this.transactions
+      .filter(t => {
+        const ms = Number(t.dateEpochMillis) || 0;
+        return this.getTxWallet(t) === wallet && ms >= trackingStartMs && ms <= cutoffMs;
+      })
       .slice()
       .sort((a, b) => (Number(a.dateEpochMillis) || 0) - (Number(b.dateEpochMillis) || 0));
 
-    // Find latest SMS balance anchor at or before cutoffMs
+    // Use latest SMS Balance: from new transactions if present
     let anchorBal = null;
     let anchorMs = -Infinity;
-    for (const t of walletTxs) {
+    for (const t of newTxs) {
       const ms = Number(t.dateEpochMillis) || 0;
-      if (ms > cutoffMs) break;
       const parsedBal = this.extractBalanceFromText(`${t.description || ''} ${t.notes || ''}`);
       if (parsedBal !== null) {
         anchorBal = parsedBal;
@@ -1782,33 +1799,29 @@ class App {
 
     if (anchorBal !== null) {
       let bal = anchorBal;
-      for (const t of walletTxs) {
+      for (const t of newTxs) {
         const ms = Number(t.dateEpochMillis) || 0;
-        if (ms > anchorMs && ms <= cutoffMs) {
-          bal += this.getWalletNetDelta(t);
-        }
+        if (ms > anchorMs) bal += this.getWalletNetDelta(t);
       }
       return { value: bal, source: 'SMS / Calc' };
     }
 
-    // Fallback: manual opening balance + deltas up to cutoffMs
     const initVal = wallet === 'BK' ? (Number(this.balanceConfig?.bkInit) || 0) : (Number(this.balanceConfig?.momoInit) || 0);
     let bal = initVal;
-    for (const t of walletTxs) {
-      const ms = Number(t.dateEpochMillis) || 0;
-      if (ms <= cutoffMs) {
-        bal += this.getWalletNetDelta(t);
-      }
+    for (const t of newTxs) {
+      bal += this.getWalletNetDelta(t);
     }
-    return { value: bal, source: this.balanceConfig?.hasManualInit ? 'Manual Init' : 'Calculated' };
+    return { value: bal, source: this.balanceConfig?.hasManualInit ? 'Manual Init' : '00:00 Auto' };
   }
 
   ensureTodayBalanceSnapshot(force = false, sourceLabel = '00:00 Auto') {
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
     const todayKey = this.formatLocalDateInput(todayStart);
+    const existing = this.balanceSnapshots[todayKey];
+    const hasStaleNegativeAuto = existing && existing.source === '00:00 Auto' && !this.balanceConfig?.hasManualInit && existing.combined < 0;
 
-    if (force || !this.balanceSnapshots[todayKey]) {
+    if (force || !existing || hasStaleNegativeAuto) {
       const momoRes = this.getWalletBalanceAt('MOMO', todayStart.getTime(), false);
       const bkRes = this.getWalletBalanceAt('BK', todayStart.getTime(), false);
       this.balanceSnapshots[todayKey] = {
@@ -1901,11 +1914,13 @@ class App {
       }
     }
 
+    const trackingStartMs = Number(this.balanceConfig?.trackingStartMs) || 0;
+    const effectivePeriodStartMs = Math.max(startMs, trackingStartMs);
     const walletFilter = (t) => this.balanceWallet === 'COMBINED' || this.getTxWallet(t) === this.balanceWallet;
     const periodTxs = this.transactions
       .filter(t => {
         const ms = Number(t.dateEpochMillis) || 0;
-        return ms >= startMs && ms <= end.getTime() && walletFilter(t);
+        return ms >= effectivePeriodStartMs && ms <= end.getTime() && walletFilter(t);
       })
       .sort((a, b) => (Number(a.dateEpochMillis) || 0) - (Number(b.dateEpochMillis) || 0));
 
@@ -2772,7 +2787,8 @@ class App {
     if (btnBalSaveInit) btnBalSaveInit.addEventListener('click', () => {
       const momoVal = parseFloat(document.getElementById('input-bal-momo-init')?.value || '0') || 0;
       const bkVal = parseFloat(document.getElementById('input-bal-bk-init')?.value || '0') || 0;
-      this.balanceConfig = { momoInit: momoVal, bkInit: bkVal, hasManualInit: true };
+      const trackingStartMs = Number(this.balanceConfig?.trackingStartMs) || new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate(), 0, 0, 0, 0).getTime();
+      this.balanceConfig = { momoInit: momoVal, bkInit: bkVal, hasManualInit: true, trackingStartMs };
       this.saveBalanceConfig();
       this.ensureTodayBalanceSnapshot(true, 'Manual Init');
       this.renderBalance();
